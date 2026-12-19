@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   Check,
+  ClipboardPaste,
   Code2,
   Copy,
   Download,
@@ -8,6 +9,7 @@ import {
   Layers,
   Map,
   Plus,
+  Scissors,
   Sparkles,
   Trash2,
   Upload,
@@ -36,6 +38,10 @@ interface EditSidebarProps {
   onUpdatePlan: (next: StrategyPlan) => void;
   onExportJson: () => void;
   onImportFile: (file: File) => void;
+  onCopyMechanic: () => void;
+  onCutMechanic: () => void;
+  onPasteMechanic: () => void;
+  canPasteMechanic: boolean;
 }
 
 const MECHANIC_PRESETS: Array<{ type: MechanicType; label: string }> = [
@@ -207,6 +213,10 @@ export const EditSidebar: React.FC<EditSidebarProps> = ({
   onUpdatePlan,
   onExportJson,
   onImportFile,
+  onCopyMechanic,
+  onCutMechanic,
+  onPasteMechanic,
+  canPasteMechanic,
 }) => {
   const [tab, setTab] = useState<EditTab>('step');
   const [jsonText, setJsonText] = useState(() => JSON.stringify(plan, null, 2));
@@ -541,8 +551,20 @@ export const EditSidebar: React.FC<EditSidebarProps> = ({
           <div className="space-y-4">
             {/* Add palette */}
             <div>
-              <div className="mb-1.5 text-[11px] font-bold text-slate-400">
-                現在時刻 ({currentTime.toFixed(1)}s) にギミック追加
+              <div className="mb-1.5 flex items-center justify-between">
+                <span className="text-[11px] font-bold text-slate-400">
+                  現在時刻 ({currentTime.toFixed(1)}s) にギミック追加
+                </span>
+                {canPasteMechanic && (
+                  <button
+                    onClick={onPasteMechanic}
+                    title="コピーしたギミックを貼り付け (Ctrl+V)"
+                    className="flex items-center gap-1 rounded border border-sky-500/40 bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-sky-200 transition hover:bg-sky-500/25"
+                  >
+                    <ClipboardPaste className="h-3 w-3" />
+                    貼付 (Ctrl+V)
+                  </button>
+                )}
               </div>
               <div className="grid grid-cols-3 gap-1.5">
                 {MECHANIC_PRESETS.map((p) => (
@@ -565,18 +587,42 @@ export const EditSidebar: React.FC<EditSidebarProps> = ({
             {/* Selected mechanic inspector */}
             {selectedMechanic && (
               <div className="space-y-2.5 rounded-lg border border-sky-500/40 bg-slate-950/80 p-3">
-                <div className="flex items-center justify-between">
-                  <span className="font-bold text-sky-300">
+                <div className="flex items-center justify-between gap-1">
+                  <span className="truncate font-bold text-sky-300">
                     編集中: {selectedMechanic.label ?? selectedMechanic.type}
                   </span>
-                  <button
-                    onClick={() => deleteMechanic(selectedMechanic.id)}
-                    className="rounded p-1 text-rose-400 hover:bg-rose-500/20"
-                    title="削除"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
+                  <div className="flex shrink-0 items-center gap-0.5">
+                    <button
+                      onClick={onCopyMechanic}
+                      className="rounded p-1 text-slate-300 hover:bg-slate-800 hover:text-white"
+                      title="コピー (Ctrl+C)"
+                    >
+                      <Copy className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      onClick={onCutMechanic}
+                      className="rounded p-1 text-slate-300 hover:bg-slate-800 hover:text-amber-300"
+                      title="切り取り (Ctrl+X)"
+                    >
+                      <Scissors className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      onClick={() => deleteMechanic(selectedMechanic.id)}
+                      className="rounded p-1 text-rose-400 hover:bg-rose-500/20"
+                      title="削除"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
                 </div>
+
+                {selectedMechanic.type !== 'cast' &&
+                  selectedMechanic.type !== 'debuff' &&
+                  selectedMechanic.type !== 'head_marker' && (
+                    <div className="rounded border border-sky-500/25 bg-sky-500/10 px-2 py-1 text-[10px] text-sky-200">
+                      キャンバス上のハンドル（□サイズ / ◇幅・開き角 / ●回転）をドラッグして直接調整できます。
+                    </div>
+                  )}
 
                 <div>
                   <label className="mb-0.5 block text-[10px] text-slate-400">ラベル</label>

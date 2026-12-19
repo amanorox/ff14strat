@@ -1,12 +1,14 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Download,
   Edit3,
   Eye,
   FilePlus2,
   Footprints,
+  Redo2,
   RotateCcw,
   Shield,
+  Undo2,
   Upload,
 } from 'lucide-react';
 import { ArenaCanvas, SelectionTarget } from './components/ArenaCanvas';
@@ -17,9 +19,16 @@ import { ViewSidebar } from './components/ViewSidebar';
 import { createEmptyStrategy, SAMPLE_STRATEGY } from './data/sampleStrategy';
 import { evaluateFrame, getSortedSteps } from './engine/interpolate';
 import { validateStrategyJson } from './engine/validation';
-import { getActorColor, StrategyPlan, TimelineStep } from './types/strategy';
+import { getActorColor, MechanicEvent, StrategyPlan, TimelineStep } from './types/strategy';
 
 const STORAGE_KEY = 'ff14strategy_plan_v1';
+const MAX_HISTORY = 60;
+
+interface PlanHistory {
+  past: StrategyPlan[];
+  present: StrategyPlan;
+  future: StrategyPlan[];
+}
 
 function loadInitialPlan(): StrategyPlan {
   try {
@@ -35,7 +44,15 @@ function loadInitialPlan(): StrategyPlan {
 }
 
 export function App() {
-  const [plan, setPlan] = useState<StrategyPlan>(loadInitialPlan);
+  const [history, setHistory] = useState<PlanHistory>(() => ({
+    past: [],
+    present: loadInitialPlan(),
+    future: [],
+  }));
+  const plan = history.present;
+  const canUndo = history.past.length > 0;
+  const canRedo = history.future.length > 0;
+
   const [mode, setMode] = useState<'view' | 'edit'>('view');
   const [currentTime, setCurrentTime] = useState<number>(0);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
@@ -45,12 +62,180 @@ export function App() {
   const [showJobNames, setShowJobNames] = useState<boolean>(false);
   const [showTrajectories, setShowTrajectories] = useState<boolean>(true);
   const [selection, setSelection] = useState<SelectionTarget>(null);
+  const [clipboardMechanic, setClipboardMechanic] = useState<MechanicEvent | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
-  const showToast = (msg: string) => {
+  const toastTimerRef = useRef<number | null>(null);
+  const dragActiveRef = useRef<boolean>(false);
+  const pasteCountRef = useRef<number>(0);
+
+  const showToast = useCallback((msg: string) => {
     setToast(msg);
-    setTimeout(() => setToast(null), 2600);
-  };
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast(null);
+      toastTimerRef.current = null;
+    }, 2600);
+  }, []);
+
+  const updatePlan = useCallback(
+    (nextOrUpdater: StrategyPlan | ((prev: StrategyPlan) => StrategyPlan)) => {
+      setHistory((h) => {
+        const next =
+          typeof nextOrUpdater === 'function' ? nextOrUpdater(h.present) : nextOrUpdater;
+        if (next === h.present) return h;
+        return {
+          past: [...h.past, h.present].slice(-MAX_HISTORY),
+          present: next,
+          future: [],
+        };
+      });
+    },
+    []
+  );
+
+  const updatePlanContinuous = useCallback(
+    (updater: (prev: StrategyPlan) => StrategyPlan) => {
+      const shouldRecord = !dragActiveRef.current;
+      dragActiveRef.current = true;
+      setHistory((h) => {
+        const next = updater(h.present);
+        if (next === h.present) return h;
+        if (shouldRecord) {
+          return {
+            past: [...h.past, h.present].slice(-MAX_HISTORY),
+            present: next,
+            future: [],
+          };
+        }
+        return { ...h, present: next };
+      });
+    },
+    []
+  );
+
+  const handleDragEnd = useCallback(() => {
+    dragActiveRef.current = false;
+  }, []);
+
+  const handleUndo = useCallback(() => {
+    if (history.past.length === 0) return;
+    dragActiveRef.current = false;
+    setHistory((h) => {
+      if (h.past.length === 0) return h;
+      const previous = h.past[h.past.length - 1];
+      return {
+        past: h.past.slice(0, -1),
+        present: previous,
+        future: [h.present, ...h.future].slice(0, MAX_HISTORY),
+      };
+    });
+    showToast('元に戻しました (Ctrl+Z)');
+  }, [history.past.length, showToast]);
+
+  const handleRedo = useCallback(() => {
+    if (history.future.length === 0) return;
+    dragActiveRef.current = false;
+    setHistory((h) => {
+      if (h.future.length === 0) return h;
+      const next = h.future[0];
+      return {
+        past: [...h.past, h.present].slice(-MAX_HISTORY),
+        present: next,
+        future: h.future.slice(1),
+      };
+    });
+    showToast('やり直しました (Ctrl+Y)');
+  }, [history.future.length, showToast]);
+
+  const handleCopyMechanic = useCallback(() => {
+    if (selection?.kind !== 'mechanic') return;
+    const mech = plan.mechanics.find((m) => m.id === selection.id);
+    if (!mech) return;
+    setClipboardMechanic(JSON.parse(JSON.stringify(mech)) as MechanicEvent);
+    pasteCountRef.current = 0;
+    showToast(`ギミック「${mech.label || mech.type}」をコピーしました`);
+  }, [plan.mechanics, selection, showToast]);
+
+  const handleCutMechanic = useCallback(() => {
+    if (selection?.kind !== 'mechanic') return;
+    const mech = plan.mechanics.find((m) => m.id === selection.id);
+    if (!mech) return;
+    setClipboardMechanic(JSON.parse(JSON.stringify(mech)) as MechanicEvent);
+    pasteCountRef.current = 0;
+    updatePlan((prev) => ({
+      ...prev,
+      mechanics: prev.mechanics.filter((m) => m.id !== mech.id),
+    }));
+    setSelection(null);
+    showToast(`ギミック「${mech.label || mech.type}」を切り取りました`);
+  }, [plan.mechanics, selection, showToast, updatePlan]);
+
+  const handlePasteMechanic = useCallback(() => {
+    if (!clipboardMechanic) return;
+    const src = clipboardMechanic;
+    const pasted: MechanicEvent = JSON.parse(JSON.stringify(src));
+    pasted.id = `${src.type}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+
+    const inSameTimeWindow = currentTime >= src.startTime && currentTime <= src.endTime;
+    const limit = plan.arena.radius + 4;
+    const clampCoord = (v: number) =>
+      Math.max(-limit, Math.min(limit, Math.round(v * 10) / 10));
+
+    if (inSameTimeWindow) {
+      pasteCountRef.current += 1;
+      const offset = pasteCountRef.current * 2;
+      if (pasted.type === 'tower') {
+        pasted.x = clampCoord(pasted.x + offset);
+        pasted.y = clampCoord(pasted.y + offset);
+      } else if (
+        pasted.type === 'aoe_circle' ||
+        pasted.type === 'aoe_donut' ||
+        pasted.type === 'aoe_cross' ||
+        pasted.type === 'stack'
+      ) {
+        if (!pasted.targetActorId) {
+          pasted.x = clampCoord((pasted.x ?? 0) + offset);
+          pasted.y = clampCoord((pasted.y ?? 0) + offset);
+        }
+      } else if (
+        pasted.type === 'aoe_cone' ||
+        pasted.type === 'aoe_line' ||
+        pasted.type === 'knockback'
+      ) {
+        if (!pasted.sourceActorId) {
+          pasted.x = clampCoord((pasted.x ?? 0) + offset);
+          pasted.y = clampCoord((pasted.y ?? 0) + offset);
+        }
+      } else if (pasted.type === 'tether') {
+        if (!pasted.fromActorId) {
+          pasted.fromX = clampCoord((pasted.fromX ?? 0) + offset);
+          pasted.fromY = clampCoord((pasted.fromY ?? 0) + offset);
+        }
+        if (!pasted.toActorId) {
+          pasted.toX = clampCoord((pasted.toX ?? 0) + offset);
+          pasted.toY = clampCoord((pasted.toY ?? 0) + offset);
+        }
+      }
+    } else {
+      const newStart = Math.round(currentTime * 10) / 10;
+      const delta = newStart - src.startTime;
+      pasted.startTime = newStart;
+      pasted.endTime = Math.round((src.endTime + delta) * 10) / 10;
+      if (src.resolveTime !== undefined) {
+        pasted.resolveTime = Math.round((src.resolveTime + delta) * 10) / 10;
+      }
+    }
+
+    updatePlan((prev) => ({
+      ...prev,
+      mechanics: [...prev.mechanics, pasted],
+    }));
+    setSelection({ kind: 'mechanic', id: pasted.id });
+    showToast(`ギミック「${pasted.label || pasted.type}」を貼り付けました`);
+  }, [clipboardMechanic, currentTime, plan.arena.radius, showToast, updatePlan]);
 
   // Persist edits automatically to localStorage
   useEffect(() => {
@@ -93,11 +278,46 @@ export function App() {
     return () => cancelAnimationFrame(rafId);
   }, [isPlaying, playbackRate, loop, plan.duration]);
 
-  // Keyboard shortcuts (Space = play/pause, Left/Right = step 0.5s)
+  // Keyboard shortcuts (Space, ArrowLeft/Right, Ctrl+Z/Y, Ctrl+C/X/V in edit mode)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) {
+        return;
+      }
+
+      const isMod = e.ctrlKey || e.metaKey;
+      const key = e.key.toLowerCase();
+
+      if (isMod && mode === 'edit') {
+        if (key === 'z' && !e.shiftKey) {
+          e.preventDefault();
+          handleUndo();
+          return;
+        }
+        if ((key === 'z' && e.shiftKey) || key === 'y') {
+          e.preventDefault();
+          handleRedo();
+          return;
+        }
+        if (key === 'c' && selection?.kind === 'mechanic' && !window.getSelection()?.toString()) {
+          e.preventDefault();
+          handleCopyMechanic();
+          return;
+        }
+        if (key === 'x' && selection?.kind === 'mechanic' && !window.getSelection()?.toString()) {
+          e.preventDefault();
+          handleCutMechanic();
+          return;
+        }
+        if (key === 'v' && clipboardMechanic) {
+          e.preventDefault();
+          handlePasteMechanic();
+          return;
+        }
+      }
+
       if (e.code === 'Space') {
         e.preventDefault();
         setIsPlaying((p) => !p);
@@ -113,7 +333,17 @@ export function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [plan.duration]);
+  }, [
+    plan.duration,
+    mode,
+    selection,
+    clipboardMechanic,
+    handleUndo,
+    handleRedo,
+    handleCopyMechanic,
+    handleCutMechanic,
+    handlePasteMechanic,
+  ]);
 
   const frame = useMemo(() => evaluateFrame(plan, currentTime), [plan, currentTime]);
   const activeStep = frame.currentStep;
@@ -126,7 +356,7 @@ export function App() {
   // Dragging an actor in Edit mode updates the activeStep's actor pose
   const handleMoveActor = (actorId: string, x: number, y: number) => {
     if (!activeStep) return;
-    setPlan((prev) => ({
+    updatePlanContinuous((prev) => ({
       ...prev,
       steps: prev.steps.map((s) => {
         if (s.id !== activeStep.id) return s;
@@ -148,7 +378,7 @@ export function App() {
 
   const handleRotateActor = (actorId: string, facing: number) => {
     if (!activeStep) return;
-    setPlan((prev) => ({
+    updatePlanContinuous((prev) => ({
       ...prev,
       steps: prev.steps.map((s) => {
         if (s.id !== activeStep.id) return s;
@@ -168,7 +398,7 @@ export function App() {
   };
 
   const handleMoveMarker = (markerId: string, x: number, y: number) => {
-    setPlan((prev) => ({
+    updatePlanContinuous((prev) => ({
       ...prev,
       arena: {
         ...prev.arena,
@@ -177,11 +407,11 @@ export function App() {
     }));
   };
 
-  const handleMoveMechanic = (mechanicId: string, x: number, y: number) => {
-    setPlan((prev) => ({
+  const handleUpdateMechanic = (mechanicId: string, patch: Partial<MechanicEvent>) => {
+    updatePlanContinuous((prev) => ({
       ...prev,
       mechanics: prev.mechanics.map((m) =>
-        m.id === mechanicId ? ({ ...m, x, y } as typeof m) : m
+        m.id === mechanicId ? ({ ...m, ...patch } as MechanicEvent) : m
       ),
     }));
   };
@@ -205,7 +435,7 @@ export function App() {
       easing: 'easeInOut',
       actors: actorsSnapshot,
     };
-    setPlan((prev) => ({
+    updatePlan((prev) => ({
       ...prev,
       steps: getSortedSteps([...prev.steps, newStep]),
     }));
@@ -221,7 +451,7 @@ export function App() {
       time: nextTime,
       title: `${activeStep.title} (複製)`,
     };
-    setPlan((prev) => ({
+    updatePlan((prev) => ({
       ...prev,
       steps: getSortedSteps([...prev.steps, dup]),
     }));
@@ -232,7 +462,7 @@ export function App() {
   const handleDeleteActiveStep = () => {
     if (!activeStep || plan.steps.length <= 1) return;
     const remaining = plan.steps.filter((s) => s.id !== activeStep.id);
-    setPlan((prev) => ({ ...prev, steps: remaining }));
+    updatePlan((prev) => ({ ...prev, steps: remaining }));
     setCurrentTime(remaining[0].time);
     showToast('ステップを削除しました');
   };
@@ -257,7 +487,7 @@ export function App() {
         showToast(`読込エラー: ${res.errors[0]}`);
         return;
       }
-      setPlan(res.plan);
+      updatePlan(res.plan);
       setCurrentTime(0);
       setIsPlaying(false);
       setSelection(null);
@@ -271,7 +501,7 @@ export function App() {
       '現在のステップ・ギミック・フィールド設定をすべて消去して新規作成しますか？\n（残しておきたい場合は、先に「保存」からJSONを書き出してください）'
     );
     if (!ok) return;
-    setPlan(createEmptyStrategy());
+    updatePlan(createEmptyStrategy());
     setCurrentTime(0);
     setIsPlaying(false);
     setFocusActorId(null);
@@ -281,7 +511,7 @@ export function App() {
   };
 
   const handleResetToSample = () => {
-    setPlan(SAMPLE_STRATEGY);
+    updatePlan(SAMPLE_STRATEGY);
     setCurrentTime(0);
     setIsPlaying(false);
     setFocusActorId(null);
@@ -365,6 +595,27 @@ export function App() {
             <Footprints className="h-3.5 w-3.5" />
             軌跡
           </button>
+
+          {mode === 'edit' && (
+            <div className="ml-1 flex items-center gap-1 border-l border-slate-700 pl-2">
+              <button
+                onClick={handleUndo}
+                disabled={!canUndo}
+                title="元に戻す (Ctrl+Z)"
+                className="flex items-center justify-center rounded-md border border-slate-700 bg-slate-800 p-1.5 text-slate-200 transition hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-35"
+              >
+                <Undo2 className="h-3.5 w-3.5" />
+              </button>
+              <button
+                onClick={handleRedo}
+                disabled={!canRedo}
+                title="やり直す (Ctrl+Y / Ctrl+Shift+Z)"
+                className="flex items-center justify-center rounded-md border border-slate-700 bg-slate-800 p-1.5 text-slate-200 transition hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-35"
+              >
+                <Redo2 className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
         </div>
 
         {/* Right: New / JSON Import / Export / Sample Reset */}
@@ -455,7 +706,7 @@ export function App() {
             {/* Edit mode badge */}
             {mode === 'edit' && (
               <div className="pointer-events-none absolute top-3 left-3 z-10 rounded-md border border-sky-400/40 bg-sky-950/85 px-2.5 py-1 text-[11px] font-semibold text-sky-200 backdrop-blur-sm">
-                編集モード: ステップ「{activeStep?.title ?? '-'}」をドラッグ編集可能
+                編集モード: キャラやギミックをクリック選択し、ハンドルをドラッグしてサイズ・角度を変更可能
               </div>
             )}
 
@@ -482,7 +733,8 @@ export function App() {
                 onMoveActor={handleMoveActor}
                 onRotateActor={handleRotateActor}
                 onMoveMarker={handleMoveMarker}
-                onMoveMechanic={handleMoveMechanic}
+                onUpdateMechanic={handleUpdateMechanic}
+                onDragEnd={handleDragEnd}
               />
             </div>
 
@@ -552,9 +804,13 @@ export function App() {
               setIsPlaying(false);
               setCurrentTime(t);
             }}
-            onUpdatePlan={setPlan}
+            onUpdatePlan={updatePlan}
             onExportJson={handleExportJson}
             onImportFile={handleImportFile}
+            onCopyMechanic={handleCopyMechanic}
+            onCutMechanic={handleCutMechanic}
+            onPasteMechanic={handlePasteMechanic}
+            canPasteMechanic={Boolean(clipboardMechanic)}
           />
         )}
       </div>

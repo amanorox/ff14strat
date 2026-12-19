@@ -6,9 +6,10 @@ import {
   getActorFullPath,
   isMechanicRelatedToActor,
 } from '../engine/interpolate';
-import { getActorColor, StrategyPlan } from '../types/strategy';
+import { getActorColor, MechanicEvent, StrategyPlan } from '../types/strategy';
 import {
   angleBetweenPoints,
+  degToRadFF14,
   describeArcPath,
   describeConePath,
   describeDonutPath,
@@ -33,18 +34,64 @@ interface ArenaCanvasProps {
   onMoveActor: (actorId: string, x: number, y: number) => void;
   onRotateActor: (actorId: string, facing: number) => void;
   onMoveMarker: (markerId: string, x: number, y: number) => void;
-  onMoveMechanic: (mechanicId: string, x: number, y: number) => void;
+  onUpdateMechanic: (mechanicId: string, patch: Partial<MechanicEvent>) => void;
+  onDragEnd?: () => void;
 }
+
+type MechanicHandleKind =
+  | 'circle_radius'
+  | 'donut_inner'
+  | 'donut_outer'
+  | 'cone_radius'
+  | 'cone_spread'
+  | 'cone_angle'
+  | 'line_width'
+  | 'line_length'
+  | 'line_angle'
+  | 'cross_width'
+  | 'cross_length'
+  | 'cross_angle'
+  | 'kb_distance'
+  | 'kb_angle'
+  | 'tether_from'
+  | 'tether_to';
 
 type DragState =
   | { kind: 'actor'; id: string }
   | { kind: 'actor_rotate'; id: string }
   | { kind: 'marker'; id: string }
-  | { kind: 'mechanic'; id: string }
+  | { kind: 'mechanic'; id: string; offsetX: number; offsetY: number }
+  | { kind: 'mechanic_handle'; id: string; handle: MechanicHandleKind }
   | null;
+
+interface DragHud {
+  x: number;
+  y: number;
+  text: string;
+}
 
 function round1(n: number): number {
   return Math.round(n * 10) / 10;
+}
+
+function clamp(v: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, v));
+}
+
+function normalizeAngle(deg: number): number {
+  return ((deg % 360) + 360) % 360;
+}
+
+function signedAngleDiff(targetDeg: number, baseDeg: number): number {
+  return ((((targetDeg - baseDeg + 180) % 360) + 360) % 360) - 180;
+}
+
+function snapDistance(val: number, shiftKey: boolean): number {
+  return shiftKey ? Math.round(val * 2) / 2 : round1(val);
+}
+
+function snapAngle(deg: number, shiftKey: boolean): number {
+  return shiftKey ? Math.round(deg) : Math.round(deg / 5) * 5;
 }
 
 export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
@@ -59,17 +106,23 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
   onMoveActor,
   onRotateActor,
   onMoveMarker,
-  onMoveMechanic,
+  onUpdateMechanic,
+  onDragEnd,
 }) => {
   const svgRef = useRef<SVGSVGElement | null>(null);
   const [dragState, setDragState] = useState<DragState>(null);
+  const [dragHud, setDragHud] = useState<DragHud | null>(null);
 
   const r = plan.arena.radius;
   const pad = r * 0.24;
   const viewMin = -(r + pad);
   const viewSize = (r + pad) * 2;
 
-  const clientToWorld = (clientX: number, clientY: number): { x: number; y: number } => {
+  const clientToWorld = (
+    clientX: number,
+    clientY: number,
+    clampToArena = true
+  ): { x: number; y: number } => {
     const svg = svgRef.current;
     if (!svg) return { x: 0, y: 0 };
     const pt = svg.createSVGPoint();
@@ -78,32 +131,260 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
     const ctm = svg.getScreenCTM();
     if (!ctm) return { x: 0, y: 0 };
     const world = pt.matrixTransform(ctm.inverse());
+    if (!clampToArena) {
+      return { x: world.x, y: world.y };
+    }
     return {
       x: Math.max(-(r + 4), Math.min(r + 4, world.x)),
       y: Math.max(-(r + 4), Math.min(r + 4, world.y)),
     };
   };
 
+  const capturePointer = (pointerId: number) => {
+    try {
+      svgRef.current?.setPointerCapture(pointerId);
+    } catch {
+      // ignore if pointer capture is unsupported
+    }
+  };
+
   const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
     if (!dragState || mode !== 'edit') return;
-    const { x, y } = clientToWorld(e.clientX, e.clientY);
+
     if (dragState.kind === 'actor') {
+      const { x, y } = clientToWorld(e.clientX, e.clientY);
       onMoveActor(dragState.id, round1(x), round1(y));
     } else if (dragState.kind === 'actor_rotate') {
+      const { x, y } = clientToWorld(e.clientX, e.clientY, false);
       const actor = frame.actors[dragState.id];
       if (actor) {
-        const angle = Math.round(angleBetweenPoints(actor.x, actor.y, x, y) / 5) * 5;
-        onRotateActor(dragState.id, angle % 360);
+        const angle = normalizeAngle(snapAngle(angleBetweenPoints(actor.x, actor.y, x, y), e.shiftKey));
+        onRotateActor(dragState.id, angle);
       }
     } else if (dragState.kind === 'marker') {
+      const { x, y } = clientToWorld(e.clientX, e.clientY);
       onMoveMarker(dragState.id, round1(x), round1(y));
     } else if (dragState.kind === 'mechanic') {
-      onMoveMechanic(dragState.id, round1(x), round1(y));
+      const { x, y } = clientToWorld(e.clientX, e.clientY, false);
+      const nx = clamp(round1(x + dragState.offsetX), -(r + 4), r + 4);
+      const ny = clamp(round1(y + dragState.offsetY), -(r + 4), r + 4);
+      onUpdateMechanic(dragState.id, { x: nx, y: ny } as Partial<MechanicEvent>);
+      setDragHud({ x: nx, y: ny, text: `(${nx.toFixed(1)}, ${ny.toFixed(1)})` });
+    } else if (dragState.kind === 'mechanic_handle') {
+      const ev = plan.mechanics.find((m) => m.id === dragState.id);
+      if (!ev) return;
+      const world = clientToWorld(e.clientX, e.clientY, false);
+      const hudPos = {
+        x: clamp(world.x, -(r + 2), r + 2),
+        y: clamp(world.y, -(r + 2), r + 2),
+      };
+
+      switch (dragState.handle) {
+        case 'circle_radius': {
+          if (ev.type !== 'aoe_circle' && ev.type !== 'stack' && ev.type !== 'tower') return;
+          const pos =
+            ev.type === 'tower'
+              ? { x: ev.x, y: ev.y }
+              : resolvePos(ev.targetActorId, ev.x ?? 0, ev.y ?? 0);
+          const dist = Math.hypot(world.x - pos.x, world.y - pos.y);
+          const radius = clamp(snapDistance(dist, e.shiftKey), 0.5, r * 2.5);
+          onUpdateMechanic(ev.id, { radius });
+          setDragHud({ ...hudPos, text: `半径 ${radius.toFixed(1)}m` });
+          break;
+        }
+        case 'donut_inner': {
+          if (ev.type !== 'aoe_donut') return;
+          const pos = resolvePos(ev.targetActorId, ev.x ?? 0, ev.y ?? 0);
+          const dist = Math.hypot(world.x - pos.x, world.y - pos.y);
+          const innerRadius = clamp(
+            snapDistance(dist, e.shiftKey),
+            0.5,
+            Math.max(0.5, round1(ev.outerRadius - 0.5))
+          );
+          onUpdateMechanic(ev.id, { innerRadius });
+          setDragHud({ ...hudPos, text: `内半径 ${innerRadius.toFixed(1)}m` });
+          break;
+        }
+        case 'donut_outer': {
+          if (ev.type !== 'aoe_donut') return;
+          const pos = resolvePos(ev.targetActorId, ev.x ?? 0, ev.y ?? 0);
+          const dist = Math.hypot(world.x - pos.x, world.y - pos.y);
+          const outerRadius = clamp(
+            snapDistance(dist, e.shiftKey),
+            round1(ev.innerRadius + 0.5),
+            r * 2.5
+          );
+          onUpdateMechanic(ev.id, { outerRadius });
+          setDragHud({ ...hudPos, text: `外半径 ${outerRadius.toFixed(1)}m` });
+          break;
+        }
+        case 'cone_radius': {
+          if (ev.type !== 'aoe_cone') return;
+          const pos = resolvePos(ev.sourceActorId, ev.x ?? 0, ev.y ?? 0);
+          const dist = Math.hypot(world.x - pos.x, world.y - pos.y);
+          const radius = clamp(snapDistance(dist, e.shiftKey), 1, r * 3);
+          onUpdateMechanic(ev.id, { radius });
+          setDragHud({ ...hudPos, text: `距離 ${radius.toFixed(1)}m` });
+          break;
+        }
+        case 'cone_spread': {
+          if (ev.type !== 'aoe_cone') return;
+          const pos = resolvePos(ev.sourceActorId, ev.x ?? 0, ev.y ?? 0);
+          const sourceFacing =
+            ev.useSourceFacing && ev.sourceActorId && frame.actors[ev.sourceActorId]
+              ? frame.actors[ev.sourceActorId].facing
+              : 0;
+          const centerAngle = normalizeAngle(sourceFacing + (ev.angle ?? 0));
+          const pointerAngle = angleBetweenPoints(pos.x, pos.y, world.x, world.y);
+          const halfSpread = Math.abs(signedAngleDiff(pointerAngle, centerAngle));
+          const spreadAngle = clamp(snapAngle(halfSpread * 2, e.shiftKey), 5, 355);
+          onUpdateMechanic(ev.id, { spreadAngle });
+          setDragHud({ ...hudPos, text: `開き角 ${spreadAngle}°` });
+          break;
+        }
+        case 'cone_angle': {
+          if (ev.type !== 'aoe_cone') return;
+          const pos = resolvePos(ev.sourceActorId, ev.x ?? 0, ev.y ?? 0);
+          const sourceFacing =
+            ev.useSourceFacing && ev.sourceActorId && frame.actors[ev.sourceActorId]
+              ? frame.actors[ev.sourceActorId].facing
+              : 0;
+          const pointerAngle = angleBetweenPoints(pos.x, pos.y, world.x, world.y);
+          const angle = normalizeAngle(snapAngle(pointerAngle - sourceFacing, e.shiftKey));
+          onUpdateMechanic(ev.id, { angle });
+          setDragHud({ ...hudPos, text: `角度 ${angle}°` });
+          break;
+        }
+        case 'line_width': {
+          if (ev.type !== 'aoe_line') return;
+          const origin = resolvePos(ev.sourceActorId, ev.x ?? 0, ev.y ?? 0);
+          const angle =
+            ev.targetActorId && frame.actors[ev.targetActorId]
+              ? angleBetweenPoints(
+                  origin.x,
+                  origin.y,
+                  frame.actors[ev.targetActorId].x,
+                  frame.actors[ev.targetActorId].y
+                )
+              : ev.angle ?? 0;
+          const rad = degToRadFF14(angle);
+          const rightX = -Math.sin(rad);
+          const rightY = Math.cos(rad);
+          const perp = Math.abs((world.x - origin.x) * rightX + (world.y - origin.y) * rightY);
+          const width = clamp(snapDistance(perp * 2, e.shiftKey), 0.5, r * 2.5);
+          onUpdateMechanic(ev.id, { width });
+          setDragHud({ ...hudPos, text: `幅 ${width.toFixed(1)}m` });
+          break;
+        }
+        case 'line_length': {
+          if (ev.type !== 'aoe_line') return;
+          const origin = resolvePos(ev.sourceActorId, ev.x ?? 0, ev.y ?? 0);
+          const angle =
+            ev.targetActorId && frame.actors[ev.targetActorId]
+              ? angleBetweenPoints(
+                  origin.x,
+                  origin.y,
+                  frame.actors[ev.targetActorId].x,
+                  frame.actors[ev.targetActorId].y
+                )
+              : ev.angle ?? 0;
+          const rad = degToRadFF14(angle);
+          const fwdX = Math.cos(rad);
+          const fwdY = Math.sin(rad);
+          const proj = (world.x - origin.x) * fwdX + (world.y - origin.y) * fwdY;
+          const length = clamp(snapDistance(proj, e.shiftKey), 1, r * 3);
+          onUpdateMechanic(ev.id, { length });
+          setDragHud({ ...hudPos, text: `長さ ${length.toFixed(1)}m` });
+          break;
+        }
+        case 'line_angle': {
+          if (ev.type !== 'aoe_line') return;
+          const origin = resolvePos(ev.sourceActorId, ev.x ?? 0, ev.y ?? 0);
+          const angle = normalizeAngle(
+            snapAngle(angleBetweenPoints(origin.x, origin.y, world.x, world.y), e.shiftKey)
+          );
+          onUpdateMechanic(ev.id, { angle });
+          setDragHud({ ...hudPos, text: `角度 ${angle}°` });
+          break;
+        }
+        case 'cross_width': {
+          if (ev.type !== 'aoe_cross') return;
+          const pos = resolvePos(ev.targetActorId, ev.x ?? 0, ev.y ?? 0);
+          const rad = degToRadFF14(ev.angle ?? 0);
+          const rightX = -Math.sin(rad);
+          const rightY = Math.cos(rad);
+          const perp = Math.abs((world.x - pos.x) * rightX + (world.y - pos.y) * rightY);
+          const width = clamp(snapDistance(perp * 2, e.shiftKey), 0.5, r * 2);
+          onUpdateMechanic(ev.id, { width });
+          setDragHud({ ...hudPos, text: `幅 ${width.toFixed(1)}m` });
+          break;
+        }
+        case 'cross_length': {
+          if (ev.type !== 'aoe_cross') return;
+          const pos = resolvePos(ev.targetActorId, ev.x ?? 0, ev.y ?? 0);
+          const rad = degToRadFF14(ev.angle ?? 0);
+          const fwdX = Math.cos(rad);
+          const fwdY = Math.sin(rad);
+          const proj = Math.abs((world.x - pos.x) * fwdX + (world.y - pos.y) * fwdY);
+          const length = clamp(snapDistance(proj * 2, e.shiftKey), 2, r * 4);
+          onUpdateMechanic(ev.id, { length });
+          setDragHud({ ...hudPos, text: `長さ ${length.toFixed(1)}m` });
+          break;
+        }
+        case 'cross_angle': {
+          if (ev.type !== 'aoe_cross') return;
+          const pos = resolvePos(ev.targetActorId, ev.x ?? 0, ev.y ?? 0);
+          const pointerAngle = angleBetweenPoints(pos.x, pos.y, world.x, world.y);
+          const angle = normalizeAngle(snapAngle(pointerAngle - 90, e.shiftKey));
+          onUpdateMechanic(ev.id, { angle });
+          setDragHud({ ...hudPos, text: `角度 ${angle}°` });
+          break;
+        }
+        case 'kb_distance': {
+          if (ev.type !== 'knockback') return;
+          const pos = resolvePos(ev.sourceActorId, ev.x ?? 0, ev.y ?? 0);
+          const dist = Math.hypot(world.x - pos.x, world.y - pos.y);
+          const distance = clamp(snapDistance(dist, e.shiftKey), 1, r * 2.5);
+          onUpdateMechanic(ev.id, { distance });
+          setDragHud({ ...hudPos, text: `距離 ${distance.toFixed(1)}m` });
+          break;
+        }
+        case 'kb_angle': {
+          if (ev.type !== 'knockback') return;
+          const pos = resolvePos(ev.sourceActorId, ev.x ?? 0, ev.y ?? 0);
+          const angle = normalizeAngle(
+            snapAngle(angleBetweenPoints(pos.x, pos.y, world.x, world.y), e.shiftKey)
+          );
+          onUpdateMechanic(ev.id, { angle });
+          setDragHud({ ...hudPos, text: `角度 ${angle}°` });
+          break;
+        }
+        case 'tether_from': {
+          if (ev.type !== 'tether') return;
+          const nx = clamp(round1(world.x), -(r + 4), r + 4);
+          const ny = clamp(round1(world.y), -(r + 4), r + 4);
+          onUpdateMechanic(ev.id, { fromX: nx, fromY: ny });
+          setDragHud({ ...hudPos, text: `始点 (${nx.toFixed(1)}, ${ny.toFixed(1)})` });
+          break;
+        }
+        case 'tether_to': {
+          if (ev.type !== 'tether') return;
+          const nx = clamp(round1(world.x), -(r + 4), r + 4);
+          const ny = clamp(round1(world.y), -(r + 4), r + 4);
+          onUpdateMechanic(ev.id, { toX: nx, toY: ny });
+          setDragHud({ ...hudPos, text: `終点 (${nx.toFixed(1)}, ${ny.toFixed(1)})` });
+          break;
+        }
+      }
     }
   };
 
   const handlePointerUp = () => {
+    if (dragState) {
+      onDragEnd?.();
+    }
     setDragState(null);
+    setDragHud(null);
   };
 
   const resolvePos = (
@@ -228,12 +509,24 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
     const strokeOpacity = (m.isResolving ? 0.95 : 0.85) * dimFactor;
     const strokeColor = m.isResolving ? '#fffbeb' : aoeBaseColor;
 
-    const handleMechPointerDown = (e: React.PointerEvent, draggable: boolean) => {
+    const handleMechPointerDown = (
+      e: React.PointerEvent,
+      draggable: boolean,
+      curX = 0,
+      curY = 0
+    ) => {
       if (mode !== 'edit') return;
       e.stopPropagation();
       onSelect({ kind: 'mechanic', id: ev.id });
       if (draggable) {
-        setDragState({ kind: 'mechanic', id: ev.id });
+        const world = clientToWorld(e.clientX, e.clientY, false);
+        capturePointer(e.pointerId);
+        setDragState({
+          kind: 'mechanic',
+          id: ev.id,
+          offsetX: curX - world.x,
+          offsetY: curY - world.y,
+        });
       }
     };
 
@@ -245,7 +538,7 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
           <g
             key={ev.id}
             style={{ cursor: mode === 'edit' ? (draggable ? 'grab' : 'pointer') : 'default' }}
-            onPointerDown={(e) => handleMechPointerDown(e, draggable)}
+            onPointerDown={(e) => handleMechPointerDown(e, draggable, pos.x, pos.y)}
           >
             <circle
               cx={pos.x}
@@ -280,7 +573,7 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
           <g
             key={ev.id}
             style={{ cursor: mode === 'edit' ? (draggable ? 'grab' : 'pointer') : 'default' }}
-            onPointerDown={(e) => handleMechPointerDown(e, draggable)}
+            onPointerDown={(e) => handleMechPointerDown(e, draggable, pos.x, pos.y)}
           >
             <path
               d={path}
@@ -316,7 +609,7 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
             key={ev.id}
             clipPath="url(#arena-clip-loose)"
             style={{ cursor: mode === 'edit' ? (draggable ? 'grab' : 'pointer') : 'default' }}
-            onPointerDown={(e) => handleMechPointerDown(e, draggable)}
+            onPointerDown={(e) => handleMechPointerDown(e, draggable, pos.x, pos.y)}
           >
             <path
               d={d}
@@ -352,7 +645,7 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
             key={ev.id}
             transform={`translate(${origin.x}, ${origin.y}) rotate(${angle})`}
             style={{ cursor: mode === 'edit' ? (draggable ? 'grab' : 'pointer') : 'default' }}
-            onPointerDown={(e) => handleMechPointerDown(e, draggable)}
+            onPointerDown={(e) => handleMechPointerDown(e, draggable, origin.x, origin.y)}
           >
             <rect
               x={-ev.width / 2}
@@ -388,7 +681,7 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
             key={ev.id}
             transform={`translate(${pos.x}, ${pos.y}) rotate(${angle})`}
             style={{ cursor: mode === 'edit' ? (draggable ? 'grab' : 'pointer') : 'default' }}
-            onPointerDown={(e) => handleMechPointerDown(e, draggable)}
+            onPointerDown={(e) => handleMechPointerDown(e, draggable, pos.x, pos.y)}
           >
             <rect
               x={-ev.width / 2}
@@ -427,7 +720,7 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
             transform={`translate(${pos.x}, ${pos.y})`}
             opacity={dimFactor}
             style={{ cursor: mode === 'edit' ? (draggable ? 'grab' : 'pointer') : 'default' }}
-            onPointerDown={(e) => handleMechPointerDown(e, draggable)}
+            onPointerDown={(e) => handleMechPointerDown(e, draggable, pos.x, pos.y)}
           >
             <circle
               r={ev.radius}
@@ -474,7 +767,7 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
             transform={`translate(${ev.x}, ${ev.y})`}
             opacity={dimFactor}
             style={{ cursor: mode === 'edit' ? 'grab' : 'default' }}
-            onPointerDown={(e) => handleMechPointerDown(e, true)}
+            onPointerDown={(e) => handleMechPointerDown(e, true, ev.x, ev.y)}
           >
             <circle
               r={ev.radius}
@@ -590,7 +883,7 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
               transform={`translate(${pos.x}, ${pos.y}) rotate(${ang})`}
               opacity={dimFactor}
               style={{ cursor: mode === 'edit' ? (draggable ? 'grab' : 'pointer') : 'default' }}
-              onPointerDown={(e) => handleMechPointerDown(e, draggable)}
+              onPointerDown={(e) => handleMechPointerDown(e, draggable, pos.x, pos.y)}
             >
               {[-6, 0, 6].map((offsetX) => (
                 <g key={offsetX} transform={`translate(${offsetX}, ${-wave * 4})`}>
@@ -624,7 +917,7 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
             transform={`translate(${pos.x}, ${pos.y})`}
             opacity={dimFactor}
             style={{ cursor: mode === 'edit' ? (draggable ? 'grab' : 'pointer') : 'default' }}
-            onPointerDown={(e) => handleMechPointerDown(e, draggable)}
+            onPointerDown={(e) => handleMechPointerDown(e, draggable, pos.x, pos.y)}
           >
             {/* Expanding pulse ring */}
             <circle
@@ -957,6 +1250,427 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
     );
   };
 
+  const renderSelectedMechanicHandles = () => {
+    if (mode !== 'edit' || selection?.kind !== 'mechanic') return null;
+    const active = frame.activeMechanics.find((m) => m.event.id === selection.id);
+    if (!active) return null;
+    const ev = active.event;
+
+    const startHandleDrag = (e: React.PointerEvent, handle: MechanicHandleKind) => {
+      e.stopPropagation();
+      capturePointer(e.pointerId);
+      setDragState({ kind: 'mechanic_handle', id: ev.id, handle });
+    };
+
+    const renderSizeHandle = (
+      key: string,
+      x: number,
+      y: number,
+      handle: MechanicHandleKind,
+      title: string,
+      variant: 'primary' | 'secondary' = 'primary'
+    ) => (
+      <g
+        key={key}
+        transform={`translate(${x}, ${y})`}
+        style={{ cursor: 'pointer' }}
+        onPointerDown={(e) => startHandleDrag(e, handle)}
+      >
+        <title>{title}</title>
+        <circle r={1.25} fill="transparent" />
+        {variant === 'primary' ? (
+          <rect
+            x={-0.55}
+            y={-0.55}
+            width={1.1}
+            height={1.1}
+            rx={0.22}
+            fill="#f8fafc"
+            stroke="#0284c7"
+            strokeWidth={0.22}
+          />
+        ) : (
+          <rect
+            x={-0.5}
+            y={-0.5}
+            width={1.0}
+            height={1.0}
+            rx={0.18}
+            transform="rotate(45)"
+            fill="#fef3c7"
+            stroke="#d97706"
+            strokeWidth={0.22}
+          />
+        )}
+      </g>
+    );
+
+    const renderRotateHandle = (
+      key: string,
+      x: number,
+      y: number,
+      handle: MechanicHandleKind,
+      title: string
+    ) => (
+      <g
+        key={key}
+        transform={`translate(${x}, ${y})`}
+        style={{ cursor: 'crosshair' }}
+        onPointerDown={(e) => startHandleDrag(e, handle)}
+      >
+        <title>{title}</title>
+        <circle r={1.3} fill="transparent" />
+        <circle r={0.62} fill="#0ea5e9" stroke="#f8fafc" strokeWidth={0.2} />
+        <circle r={0.18} fill="#f8fafc" />
+      </g>
+    );
+
+    switch (ev.type) {
+      case 'aoe_circle':
+      case 'stack':
+      case 'tower': {
+        const pos =
+          ev.type === 'tower'
+            ? { x: ev.x, y: ev.y }
+            : resolvePos(ev.targetActorId, ev.x ?? 0, ev.y ?? 0);
+        const visR = Math.min(ev.radius, r + 2.5);
+        return (
+          <g>
+            {[0, 90, 180, 270].map((deg) => {
+              const p = polarToCartesian(pos.x, pos.y, visR, deg);
+              return renderSizeHandle(
+                `cr-${deg}`,
+                p.x,
+                p.y,
+                'circle_radius',
+                'ドラッグして半径を変更 (Shiftで0.5m刻み)',
+                'primary'
+              );
+            })}
+          </g>
+        );
+      }
+
+      case 'aoe_donut': {
+        const pos = resolvePos(ev.targetActorId, ev.x ?? 0, ev.y ?? 0);
+        const visIn = Math.min(ev.innerRadius, r + 2);
+        const visOut = Math.min(ev.outerRadius, r + 2.5);
+        return (
+          <g>
+            {[90, 270].map((deg) => {
+              const p = polarToCartesian(pos.x, pos.y, visIn, deg);
+              return renderSizeHandle(
+                `di-${deg}`,
+                p.x,
+                p.y,
+                'donut_inner',
+                'ドラッグして内半径を変更 (Shiftで0.5m刻み)',
+                'secondary'
+              );
+            })}
+            {[0, 180].map((deg) => {
+              const p = polarToCartesian(pos.x, pos.y, visOut, deg);
+              return renderSizeHandle(
+                `do-${deg}`,
+                p.x,
+                p.y,
+                'donut_outer',
+                'ドラッグして外半径を変更 (Shiftで0.5m刻み)',
+                'primary'
+              );
+            })}
+          </g>
+        );
+      }
+
+      case 'aoe_cone': {
+        const pos = resolvePos(ev.sourceActorId, ev.x ?? 0, ev.y ?? 0);
+        const sourceFacing =
+          ev.useSourceFacing && ev.sourceActorId && frame.actors[ev.sourceActorId]
+            ? frame.actors[ev.sourceActorId].facing
+            : 0;
+        const centerAngle = normalizeAngle(sourceFacing + (ev.angle ?? 0));
+        const visR = Math.min(ev.radius, r + 2);
+        const radiusPt = polarToCartesian(pos.x, pos.y, visR, centerAngle);
+        const rotatePt = polarToCartesian(pos.x, pos.y, Math.max(2.5, visR * 0.5), centerAngle);
+        const leftPt = polarToCartesian(
+          pos.x,
+          pos.y,
+          Math.max(2.5, visR * 0.72),
+          centerAngle - ev.spreadAngle / 2
+        );
+        const rightPt = polarToCartesian(
+          pos.x,
+          pos.y,
+          Math.max(2.5, visR * 0.72),
+          centerAngle + ev.spreadAngle / 2
+        );
+
+        return (
+          <g>
+            <line
+              x1={pos.x}
+              y1={pos.y}
+              x2={radiusPt.x}
+              y2={radiusPt.y}
+              stroke="#38bdf8"
+              strokeWidth={0.14}
+              strokeDasharray="0.45 0.35"
+              strokeOpacity={0.75}
+              style={{ pointerEvents: 'none' }}
+            />
+            {renderRotateHandle(
+              'cone-angle',
+              rotatePt.x,
+              rotatePt.y,
+              'cone_angle',
+              'ドラッグして扇の向きを変更 (Shiftで1°刻み)'
+            )}
+            {renderSizeHandle(
+              'cone-spread-l',
+              leftPt.x,
+              leftPt.y,
+              'cone_spread',
+              'ドラッグして扇の開き角を変更 (Shiftで1°刻み)',
+              'secondary'
+            )}
+            {renderSizeHandle(
+              'cone-spread-r',
+              rightPt.x,
+              rightPt.y,
+              'cone_spread',
+              'ドラッグして扇の開き角を変更 (Shiftで1°刻み)',
+              'secondary'
+            )}
+            {renderSizeHandle(
+              'cone-radius',
+              radiusPt.x,
+              radiusPt.y,
+              'cone_radius',
+              'ドラッグして扇の距離を変更 (Shiftで0.5m刻み)',
+              'primary'
+            )}
+          </g>
+        );
+      }
+
+      case 'aoe_line': {
+        const origin = resolvePos(ev.sourceActorId, ev.x ?? 0, ev.y ?? 0);
+        const hasTargetActor = Boolean(ev.targetActorId && frame.actors[ev.targetActorId]);
+        const angle = hasTargetActor
+          ? angleBetweenPoints(
+              origin.x,
+              origin.y,
+              frame.actors[ev.targetActorId!].x,
+              frame.actors[ev.targetActorId!].y
+            )
+          : ev.angle ?? 0;
+        const rad = degToRadFF14(angle);
+        const fwdX = Math.cos(rad);
+        const fwdY = Math.sin(rad);
+        const rightX = -Math.sin(rad);
+        const rightY = Math.cos(rad);
+        const toWorld = (lx: number, ly: number) => ({
+          x: origin.x + rightX * lx + fwdX * ly,
+          y: origin.y + rightY * lx + fwdY * ly,
+        });
+
+        const visLen = Math.min(ev.length, r * 1.45);
+        const lenPt = toWorld(0, visLen);
+        const widthL = toWorld(-ev.width / 2, visLen * 0.5);
+        const widthR = toWorld(ev.width / 2, visLen * 0.5);
+        const rotPt = toWorld(0, Math.max(2.5, visLen * 0.75));
+
+        return (
+          <g>
+            <line
+              x1={origin.x}
+              y1={origin.y}
+              x2={lenPt.x}
+              y2={lenPt.y}
+              stroke="#38bdf8"
+              strokeWidth={0.14}
+              strokeDasharray="0.45 0.35"
+              strokeOpacity={0.75}
+              style={{ pointerEvents: 'none' }}
+            />
+            {renderSizeHandle(
+              'line-width-l',
+              widthL.x,
+              widthL.y,
+              'line_width',
+              'ドラッグして直線の幅を変更 (Shiftで0.5m刻み)',
+              'secondary'
+            )}
+            {renderSizeHandle(
+              'line-width-r',
+              widthR.x,
+              widthR.y,
+              'line_width',
+              'ドラッグして直線の幅を変更 (Shiftで0.5m刻み)',
+              'secondary'
+            )}
+            {renderSizeHandle(
+              'line-length',
+              lenPt.x,
+              lenPt.y,
+              'line_length',
+              'ドラッグして直線の長さを変更 (Shiftで0.5m刻み)',
+              'primary'
+            )}
+            {!hasTargetActor &&
+              renderRotateHandle(
+                'line-angle',
+                rotPt.x,
+                rotPt.y,
+                'line_angle',
+                'ドラッグして直線の角度を変更 (Shiftで1°刻み)'
+              )}
+          </g>
+        );
+      }
+
+      case 'aoe_cross': {
+        const pos = resolvePos(ev.targetActorId, ev.x ?? 0, ev.y ?? 0);
+        const angle = ev.angle ?? 0;
+        const rad = degToRadFF14(angle);
+        const fwdX = Math.cos(rad);
+        const fwdY = Math.sin(rad);
+        const rightX = -Math.sin(rad);
+        const rightY = Math.cos(rad);
+        const toWorld = (lx: number, ly: number) => ({
+          x: pos.x + rightX * lx + fwdX * ly,
+          y: pos.y + rightY * lx + fwdY * ly,
+        });
+
+        const visHalfLen = Math.min(ev.length / 2, r + 1.5);
+        const lenPt = toWorld(0, visHalfLen);
+        const widthL = toWorld(-ev.width / 2, visHalfLen * 0.55);
+        const widthR = toWorld(ev.width / 2, visHalfLen * 0.55);
+        const rotPt = toWorld(Math.max(2.5, visHalfLen * 0.65), 0);
+
+        return (
+          <g>
+            <line
+              x1={pos.x}
+              y1={pos.y}
+              x2={rotPt.x}
+              y2={rotPt.y}
+              stroke="#38bdf8"
+              strokeWidth={0.14}
+              strokeDasharray="0.45 0.35"
+              strokeOpacity={0.75}
+              style={{ pointerEvents: 'none' }}
+            />
+            {renderSizeHandle(
+              'cross-width-l',
+              widthL.x,
+              widthL.y,
+              'cross_width',
+              'ドラッグして十字の幅を変更 (Shiftで0.5m刻み)',
+              'secondary'
+            )}
+            {renderSizeHandle(
+              'cross-width-r',
+              widthR.x,
+              widthR.y,
+              'cross_width',
+              'ドラッグして十字の幅を変更 (Shiftで0.5m刻み)',
+              'secondary'
+            )}
+            {renderSizeHandle(
+              'cross-length',
+              lenPt.x,
+              lenPt.y,
+              'cross_length',
+              'ドラッグして十字の長さを変更 (Shiftで0.5m刻み)',
+              'primary'
+            )}
+            {renderRotateHandle(
+              'cross-angle',
+              rotPt.x,
+              rotPt.y,
+              'cross_angle',
+              'ドラッグして十字の角度を変更 (Shiftで1°刻み)'
+            )}
+          </g>
+        );
+      }
+
+      case 'knockback': {
+        const pos = resolvePos(ev.sourceActorId, ev.x ?? 0, ev.y ?? 0);
+        if (ev.direction === 'linear') {
+          const rotPt = polarToCartesian(pos.x, pos.y, 7, ev.angle ?? 180);
+          return (
+            <g>
+              <line
+                x1={pos.x}
+                y1={pos.y}
+                x2={rotPt.x}
+                y2={rotPt.y}
+                stroke="#38bdf8"
+                strokeWidth={0.14}
+                strokeDasharray="0.45 0.35"
+                style={{ pointerEvents: 'none' }}
+              />
+              {renderRotateHandle(
+                'kb-angle',
+                rotPt.x,
+                rotPt.y,
+                'kb_angle',
+                'ドラッグしてノックバック方向を変更 (Shiftで1°刻み)'
+              )}
+            </g>
+          );
+        }
+        const visDist = Math.min(ev.distance, r + 2);
+        return (
+          <g>
+            {[90, 270].map((deg) => {
+              const p = polarToCartesian(pos.x, pos.y, visDist, deg);
+              return renderSizeHandle(
+                `kb-dist-${deg}`,
+                p.x,
+                p.y,
+                'kb_distance',
+                'ドラッグしてノックバック距離を変更 (Shiftで0.5m刻み)',
+                'primary'
+              );
+            })}
+          </g>
+        );
+      }
+
+      case 'tether': {
+        return (
+          <g>
+            {!ev.fromActorId &&
+              renderSizeHandle(
+                'tether-from',
+                ev.fromX ?? 0,
+                ev.fromY ?? 0,
+                'tether_from',
+                'ドラッグして線の始点を移動',
+                'primary'
+              )}
+            {!ev.toActorId &&
+              renderSizeHandle(
+                'tether-to',
+                ev.toX ?? 0,
+                ev.toY ?? 0,
+                'tether_to',
+                'ドラッグして線の終点を移動',
+                'secondary'
+              )}
+          </g>
+        );
+      }
+
+      default:
+        return null;
+    }
+  };
+
   const bossActors = Object.values(frame.actors).filter((a) => a.visible && a.def.kind === 'boss');
   const playerActors = Object.values(frame.actors).filter((a) => a.visible && a.def.kind === 'player');
 
@@ -1148,6 +1862,38 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
 
       {/* Players Layer */}
       <g>{playerActors.map(renderPlayer)}</g>
+
+      {/* Selected Mechanic Interactive Handles (Top-most, Unclipped) */}
+      {renderSelectedMechanicHandles()}
+
+      {/* Live Drag Value HUD */}
+      {dragHud && (
+        <g
+          transform={`translate(${dragHud.x}, ${dragHud.y - 1.9})`}
+          style={{ pointerEvents: 'none', userSelect: 'none' }}
+        >
+          <rect
+            x={-Math.max(2.6, dragHud.text.length * 0.42 + 0.8)}
+            y={-1.05}
+            width={Math.max(5.2, dragHud.text.length * 0.84 + 1.6)}
+            height={1.85}
+            rx={0.5}
+            fill="#0f172a"
+            fillOpacity={0.92}
+            stroke="#38bdf8"
+            strokeWidth={0.14}
+          />
+          <text
+            y={0.22}
+            textAnchor="middle"
+            fontSize={0.95}
+            fontWeight="700"
+            fill="#e0f2fe"
+          >
+            {dragHud.text}
+          </text>
+        </g>
+      )}
     </svg>
   );
 };
