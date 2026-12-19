@@ -1,0 +1,272 @@
+import React from 'react';
+import {
+  ChevronLeft,
+  ChevronRight,
+  Copy,
+  Pause,
+  Play,
+  Plus,
+  Repeat,
+  RotateCcw,
+  Trash2,
+} from 'lucide-react';
+import { getSortedSteps } from '../engine/interpolate';
+import { StrategyPlan, TimelineStep } from '../types/strategy';
+
+interface TimelinePanelProps {
+  plan: StrategyPlan;
+  currentTime: number;
+  isPlaying: boolean;
+  playbackRate: number;
+  loop: boolean;
+  mode: 'view' | 'edit';
+  activeStepId: string | null;
+  onTogglePlay: () => void;
+  onSeek: (time: number) => void;
+  onChangeRate: (rate: number) => void;
+  onToggleLoop: () => void;
+  onSelectStep: (step: TimelineStep) => void;
+  onAddStepAtCurrentTime: () => void;
+  onDuplicateActiveStep: () => void;
+  onDeleteActiveStep: () => void;
+}
+
+const RATES = [0.25, 0.5, 1, 1.5];
+
+export const TimelinePanel: React.FC<TimelinePanelProps> = ({
+  plan,
+  currentTime,
+  isPlaying,
+  playbackRate,
+  loop,
+  mode,
+  activeStepId,
+  onTogglePlay,
+  onSeek,
+  onChangeRate,
+  onToggleLoop,
+  onSelectStep,
+  onAddStepAtCurrentTime,
+  onDuplicateActiveStep,
+  onDeleteActiveStep,
+}) => {
+  const sortedSteps = getSortedSteps(plan.steps);
+  const duration = Math.max(1, plan.duration);
+
+  const jumpPrevStep = () => {
+    const prev = [...sortedSteps].reverse().find((s) => s.time < currentTime - 0.15);
+    if (prev) {
+      onSelectStep(prev);
+    } else if (sortedSteps[0]) {
+      onSelectStep(sortedSteps[0]);
+    }
+  };
+
+  const jumpNextStep = () => {
+    const next = sortedSteps.find((s) => s.time > currentTime + 0.15);
+    if (next) {
+      onSelectStep(next);
+    }
+  };
+
+  // Summary track bars: casts and non-debuff primary mechanics
+  const castBands = plan.mechanics.filter((m) => m.type === 'cast');
+  const gimmickBands = plan.mechanics
+    .filter((m) => m.type !== 'cast' && m.type !== 'debuff' && m.type !== 'head_marker')
+    .slice(0, 12);
+
+  return (
+    <div className="border-t border-slate-800 bg-slate-900/95 px-4 py-2.5 select-none">
+      {/* Top controls row */}
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5">
+          <button
+            onClick={() => onSeek(0)}
+            title="先頭に戻る"
+            className="rounded-md p-1.5 text-slate-300 transition hover:bg-slate-800 hover:text-white"
+          >
+            <RotateCcw className="h-4 w-4" />
+          </button>
+          <button
+            onClick={jumpPrevStep}
+            title="前のステップへ"
+            className="rounded-md p-1.5 text-slate-300 transition hover:bg-slate-800 hover:text-white"
+          >
+            <ChevronLeft className="h-4 w-4" />
+          </button>
+          <button
+            onClick={onTogglePlay}
+            title={isPlaying ? '一時停止 (Space)' : '再生 (Space)'}
+            className="flex items-center gap-1.5 rounded-md bg-amber-500 px-3 py-1.5 text-xs font-bold text-slate-950 shadow transition hover:bg-amber-400"
+          >
+            {isPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+            {isPlaying ? '一時停止' : '再生'}
+          </button>
+          <button
+            onClick={jumpNextStep}
+            title="次のステップへ"
+            className="rounded-md p-1.5 text-slate-300 transition hover:bg-slate-800 hover:text-white"
+          >
+            <ChevronRight className="h-4 w-4" />
+          </button>
+
+          <div className="ml-2 font-mono text-xs text-slate-200">
+            <span className="font-bold text-amber-300">{currentTime.toFixed(1)}s</span>
+            <span className="text-slate-500"> / {duration.toFixed(1)}s</span>
+          </div>
+        </div>
+
+        {/* Center: Step editing quick actions when in edit mode */}
+        {mode === 'edit' && (
+          <div className="flex items-center gap-1.5">
+            <button
+              onClick={onAddStepAtCurrentTime}
+              className="flex items-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1 text-xs font-medium text-emerald-300 transition hover:bg-emerald-500/25"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              現在時刻にステップ追加
+            </button>
+            <button
+              onClick={onDuplicateActiveStep}
+              disabled={!activeStepId}
+              className="flex items-center gap-1 rounded-md border border-slate-700 bg-slate-800 px-2 py-1 text-xs text-slate-200 transition hover:bg-slate-700 disabled:opacity-40"
+              title="選択中ステップを複製"
+            >
+              <Copy className="h-3.5 w-3.5" />
+              複製
+            </button>
+            <button
+              onClick={onDeleteActiveStep}
+              disabled={plan.steps.length <= 1 || !activeStepId}
+              className="flex items-center gap-1 rounded-md border border-rose-500/30 bg-rose-500/10 px-2 py-1 text-xs text-rose-300 transition hover:bg-rose-500/20 disabled:opacity-40"
+              title="選択中ステップを削除"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+
+        {/* Right: Speed & Loop */}
+        <div className="flex items-center gap-1.5">
+          <div className="flex items-center rounded-md border border-slate-800 bg-slate-950 p-0.5">
+            {RATES.map((rate) => (
+              <button
+                key={rate}
+                onClick={() => onChangeRate(rate)}
+                className={`rounded px-2 py-0.5 font-mono text-[11px] font-semibold transition ${
+                  playbackRate === rate
+                    ? 'bg-slate-700 text-amber-300'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {rate}x
+              </button>
+            ))}
+          </div>
+          <button
+            onClick={onToggleLoop}
+            title="ループ再生"
+            className={`rounded-md border p-1.5 transition ${
+              loop
+                ? 'border-amber-500/50 bg-amber-500/15 text-amber-300'
+                : 'border-slate-800 bg-slate-950 text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Repeat className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </div>
+
+      {/* Interactive Scrubber + Step Markers + Event Bands */}
+      <div className="relative pt-5 pb-1">
+        {/* Step pins row above scrubber */}
+        <div className="pointer-events-none absolute top-0 right-0 left-0 h-5">
+          {sortedSteps.map((step, idx) => {
+            const pct = Math.max(0, Math.min(100, (step.time / duration) * 100));
+            const isActive = step.id === activeStepId;
+            return (
+              <button
+                key={step.id}
+                onClick={() => onSelectStep(step)}
+                style={{ left: `${pct}%` }}
+                title={`${step.time.toFixed(1)}s: ${step.title}`}
+                className={`pointer-events-auto absolute top-0 -translate-x-1/2 rounded px-1.5 py-0.5 text-[10px] font-bold transition ${
+                  isActive
+                    ? 'z-20 bg-amber-400 text-slate-950 shadow'
+                    : 'z-10 bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white'
+                }`}
+              >
+                {idx + 1}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Main range slider */}
+        <input
+          type="range"
+          min={0}
+          max={duration}
+          step={0.05}
+          value={Math.min(duration, currentTime)}
+          onChange={(e) => onSeek(parseFloat(e.target.value))}
+          className="h-2 w-full cursor-pointer appearance-none rounded-lg bg-slate-800 accent-amber-400"
+        />
+
+        {/* Mini timeline bands (Cast + Mechanics) */}
+        <div className="mt-1.5 space-y-1">
+          {castBands.length > 0 && (
+            <div className="relative h-3 w-full overflow-hidden rounded bg-slate-950/90">
+              {castBands.map((c) => {
+                const left = (c.startTime / duration) * 100;
+                const width = Math.max(1, ((c.endTime - c.startTime) / duration) * 100);
+                return (
+                  <div
+                    key={c.id}
+                    style={{ left: `${left}%`, width: `${width}%` }}
+                    title={c.type === 'cast' ? `${c.castName} (${c.startTime}s–${c.endTime}s)` : ''}
+                    className="absolute top-0 bottom-0 truncate rounded-sm border border-amber-400/40 bg-amber-500/30 px-1 text-[9px] leading-3 font-medium text-amber-200"
+                  >
+                    {c.type === 'cast' ? c.castName : ''}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {gimmickBands.length > 0 && (
+            <div className="relative h-2 w-full overflow-hidden rounded bg-slate-950/80">
+              {gimmickBands.map((m) => {
+                const left = (m.startTime / duration) * 100;
+                const width = Math.max(0.8, ((m.endTime - m.startTime) / duration) * 100);
+                const bg =
+                  m.type === 'stack'
+                    ? 'bg-yellow-400/50'
+                    : m.type === 'tower'
+                      ? 'bg-sky-400/50'
+                      : m.type === 'tether'
+                        ? 'bg-purple-400/55'
+                        : m.type === 'knockback'
+                          ? 'bg-cyan-400/55'
+                          : 'bg-orange-500/45';
+                return (
+                  <div
+                    key={m.id}
+                    style={{ left: `${left}%`, width: `${width}%` }}
+                    title={`${m.label ?? m.type} (${m.startTime}s–${m.endTime}s)`}
+                    className={`absolute top-0 bottom-0 rounded-sm ${bg}`}
+                  />
+                );
+              })}
+              {/* Current playhead indicator on bands */}
+              <div
+                style={{ left: `${(currentTime / duration) * 100}%` }}
+                className="pointer-events-none absolute top-0 bottom-0 w-0.5 bg-white"
+              />
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

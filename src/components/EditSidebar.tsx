@@ -1,0 +1,1246 @@
+import React, { useEffect, useState } from 'react';
+import {
+  Check,
+  Code2,
+  Copy,
+  Download,
+  Image,
+  Layers,
+  Map,
+  Plus,
+  Sparkles,
+  Trash2,
+  Upload,
+} from 'lucide-react';
+import { getSortedSteps } from '../engine/interpolate';
+import { validateStrategyJson } from '../engine/validation';
+import {
+  ArenaPattern,
+  EasingType,
+  MechanicEvent,
+  MechanicType,
+  StrategyPlan,
+  TimelineStep,
+} from '../types/strategy';
+import { SelectionTarget } from './ArenaCanvas';
+
+type EditTab = 'step' | 'mechanics' | 'arena' | 'json';
+
+interface EditSidebarProps {
+  plan: StrategyPlan;
+  currentTime: number;
+  activeStep: TimelineStep | null;
+  selection: SelectionTarget;
+  onSelect: (target: SelectionTarget) => void;
+  onSeek: (time: number) => void;
+  onUpdatePlan: (next: StrategyPlan) => void;
+  onExportJson: () => void;
+  onImportFile: (file: File) => void;
+}
+
+const MECHANIC_PRESETS: Array<{ type: MechanicType; label: string }> = [
+  { type: 'aoe_circle', label: '円形AoE' },
+  { type: 'aoe_donut', label: 'ドーナツ' },
+  { type: 'aoe_cone', label: '扇形AoE' },
+  { type: 'aoe_line', label: '直線AoE' },
+  { type: 'aoe_cross', label: '十字/X字' },
+  { type: 'stack', label: '頭割り' },
+  { type: 'tower', label: '塔' },
+  { type: 'tether', label: '線(テザー)' },
+  { type: 'knockback', label: 'ノックバック' },
+  { type: 'cast', label: 'ボス詠唱' },
+  { type: 'debuff', label: 'デバフ' },
+  { type: 'head_marker', label: '頭上マーカー' },
+];
+
+function createDefaultMechanic(type: MechanicType, currentTime: number): MechanicEvent {
+  const id = `${type}-${Date.now().toString(36)}`;
+  const startTime = Math.round(currentTime * 10) / 10;
+  const resolveTime = Math.round((startTime + 3) * 10) / 10;
+  const endTime = Math.round((startTime + 3.6) * 10) / 10;
+
+  switch (type) {
+    case 'aoe_circle':
+      return { id, type, label: '円形AoE', x: 0, y: 0, radius: 6, startTime, resolveTime, endTime };
+    case 'aoe_donut':
+      return {
+        id,
+        type,
+        label: 'ドーナツAoE',
+        targetActorId: 'BOSS',
+        innerRadius: 6,
+        outerRadius: 18,
+        startTime,
+        resolveTime,
+        endTime,
+      };
+    case 'aoe_cone':
+      return {
+        id,
+        type,
+        label: '扇形AoE',
+        sourceActorId: 'BOSS',
+        useSourceFacing: true,
+        angle: 0,
+        spreadAngle: 90,
+        radius: 20,
+        startTime,
+        resolveTime,
+        endTime,
+      };
+    case 'aoe_line':
+      return {
+        id,
+        type,
+        label: '直線AoE',
+        sourceActorId: 'BOSS',
+        angle: 0,
+        width: 5,
+        length: 22,
+        startTime,
+        resolveTime,
+        endTime,
+      };
+    case 'aoe_cross':
+      return {
+        id,
+        type,
+        label: '十字AoE',
+        x: 0,
+        y: 0,
+        angle: 0,
+        width: 5,
+        length: 40,
+        startTime,
+        resolveTime,
+        endTime,
+      };
+    case 'stack':
+      return {
+        id,
+        type,
+        label: '頭割り',
+        targetActorId: 'H1',
+        radius: 5.5,
+        startTime,
+        resolveTime,
+        endTime,
+      };
+    case 'tower':
+      return {
+        id,
+        type,
+        label: '塔',
+        x: 0,
+        y: -10,
+        radius: 3,
+        requiredCount: 1,
+        startTime,
+        resolveTime,
+        endTime,
+      };
+    case 'tether':
+      return {
+        id,
+        type,
+        label: '線',
+        fromActorId: 'BOSS',
+        toActorId: 'MT',
+        style: 'stretch',
+        safeDistance: 13,
+        startTime,
+        resolveTime,
+        endTime,
+      };
+    case 'knockback':
+      return {
+        id,
+        type,
+        label: 'ノックバック',
+        sourceActorId: 'BOSS',
+        direction: 'radial',
+        distance: 10,
+        startTime,
+        resolveTime,
+        endTime,
+      };
+    case 'cast':
+      return {
+        id,
+        type,
+        actorId: 'BOSS',
+        castName: '新しい詠唱',
+        startTime,
+        endTime: resolveTime,
+      };
+    case 'debuff':
+      return {
+        id,
+        type,
+        actorId: 'MT',
+        name: 'デバフ',
+        shortLabel: '炎',
+        iconColor: '#f97316',
+        startTime,
+        endTime: Math.round((startTime + 8) * 10) / 10,
+      };
+    case 'head_marker':
+      return {
+        id,
+        type,
+        actorId: 'D1',
+        markerText: '1',
+        markerColor: '#38bdf8',
+        startTime,
+        endTime: Math.round((startTime + 6) * 10) / 10,
+      };
+  }
+}
+
+export const EditSidebar: React.FC<EditSidebarProps> = ({
+  plan,
+  currentTime,
+  activeStep,
+  selection,
+  onSelect,
+  onSeek,
+  onUpdatePlan,
+  onExportJson,
+  onImportFile,
+}) => {
+  const [tab, setTab] = useState<EditTab>('step');
+  const [jsonText, setJsonText] = useState(() => JSON.stringify(plan, null, 2));
+  const [jsonErrors, setJsonErrors] = useState<string[]>([]);
+  const [copied, setCopied] = useState(false);
+
+  // Sync JSON text when plan changes from GUI (unless user is actively editing invalid text on json tab)
+  useEffect(() => {
+    setJsonText(JSON.stringify(plan, null, 2));
+    setJsonErrors([]);
+  }, [plan]);
+
+  // Auto-switch to mechanics tab when user clicks a mechanic on canvas
+  useEffect(() => {
+    if (selection?.kind === 'mechanic') {
+      setTab('mechanics');
+    } else if (selection?.kind === 'marker') {
+      setTab('arena');
+    }
+  }, [selection]);
+
+  const sortedSteps = getSortedSteps(plan.steps);
+  const selectedMechanic =
+    selection?.kind === 'mechanic'
+      ? plan.mechanics.find((m) => m.id === selection.id) ?? null
+      : null;
+  const selectedActorDef =
+    selection?.kind === 'actor'
+      ? plan.actors.find((a) => a.id === selection.id) ?? null
+      : null;
+
+  const updateStep = (stepId: string, updater: (s: TimelineStep) => TimelineStep) => {
+    onUpdatePlan({
+      ...plan,
+      steps: plan.steps.map((s) => (s.id === stepId ? updater(s) : s)),
+    });
+  };
+
+  const updateMechanic = (mechId: string, patch: Partial<MechanicEvent>) => {
+    onUpdatePlan({
+      ...plan,
+      mechanics: plan.mechanics.map((m) =>
+        m.id === mechId ? ({ ...m, ...patch } as MechanicEvent) : m
+      ),
+    });
+  };
+
+  const deleteMechanic = (mechId: string) => {
+    onUpdatePlan({
+      ...plan,
+      mechanics: plan.mechanics.filter((m) => m.id !== mechId),
+    });
+    if (selection?.kind === 'mechanic' && selection.id === mechId) {
+      onSelect(null);
+    }
+  };
+
+  const handleApplyJson = () => {
+    const res = validateStrategyJson(jsonText);
+    if (!res.valid || !res.plan) {
+      setJsonErrors(res.errors);
+      return;
+    }
+    setJsonErrors([]);
+    onUpdatePlan(res.plan);
+  };
+
+  const handleCopyJson = async () => {
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(plan, null, 2));
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleBgImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        onUpdatePlan({
+          ...plan,
+          arena: { ...plan.arena, backgroundImage: reader.result },
+        });
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const actorOptions = plan.actors.map((a) => ({ id: a.id, label: `${a.name} (${a.id})` }));
+
+  return (
+    <aside className="flex h-full w-80 shrink-0 flex-col border-l border-slate-800 bg-slate-900/90 xl:w-96">
+      {/* Tabs */}
+      <div className="grid grid-cols-4 border-b border-slate-800 bg-slate-950/70 p-1">
+        {(
+          [
+            { id: 'step', label: 'ステップ', icon: Layers },
+            { id: 'mechanics', label: 'ギミック', icon: Sparkles },
+            { id: 'arena', label: '場設定', icon: Map },
+            { id: 'json', label: 'JSON', icon: Code2 },
+          ] as const
+        ).map(({ id, label, icon: Icon }) => (
+          <button
+            key={id}
+            onClick={() => setTab(id)}
+            className={`flex flex-col items-center gap-0.5 rounded-md py-1.5 text-[11px] font-semibold transition ${
+              tab === id
+                ? 'bg-amber-500/20 text-amber-300'
+                : 'text-slate-400 hover:bg-slate-800 hover:text-slate-200'
+            }`}
+          >
+            <Icon className="h-3.5 w-3.5" />
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {/* Tab Body */}
+      <div className="flex-1 overflow-y-auto p-3.5 text-xs">
+        {/* === STEP TAB === */}
+        {tab === 'step' && (
+          <div className="space-y-4">
+            <div className="rounded-lg border border-sky-500/30 bg-sky-500/10 p-2.5 text-[11px] text-sky-200">
+              キャンバス上のキャラ・ボス・マーカーをドラッグすると、現在選択中のステップに座標が記録されます。
+            </div>
+
+            {activeStep && (
+              <div className="space-y-3 rounded-lg border border-slate-800 bg-slate-950/60 p-3">
+                <div className="flex items-center justify-between">
+                  <span className="font-bold text-amber-300">編集中のステップ</span>
+                  <span className="font-mono text-[11px] text-slate-400">{activeStep.id}</span>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-[11px] text-slate-400">ステップ名</label>
+                  <input
+                    type="text"
+                    value={activeStep.title}
+                    onChange={(e) =>
+                      updateStep(activeStep.id, (s) => ({ ...s, title: e.target.value }))
+                    }
+                    className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs text-white focus:border-amber-400 focus:outline-none"
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="mb-1 block text-[11px] text-slate-400">時刻 (秒)</label>
+                    <input
+                      type="number"
+                      step={0.1}
+                      min={0}
+                      max={plan.duration}
+                      value={activeStep.time}
+                      onChange={(e) => {
+                        const v = Math.max(0, parseFloat(e.target.value) || 0);
+                        updateStep(activeStep.id, (s) => ({ ...s, time: v }));
+                        onSeek(v);
+                      }}
+                      className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1.5 font-mono text-xs text-white focus:border-amber-400 focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] text-slate-400">補間イージング</label>
+                    <select
+                      value={activeStep.easing ?? 'easeInOut'}
+                      onChange={(e) =>
+                        updateStep(activeStep.id, (s) => ({
+                          ...s,
+                          easing: e.target.value as EasingType,
+                        }))
+                      }
+                      className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs text-white focus:border-amber-400 focus:outline-none"
+                    >
+                      <option value="easeInOut">Ease In-Out</option>
+                      <option value="easeOut">Ease Out (KB)</option>
+                      <option value="linear">Linear (等速)</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-[11px] text-slate-400">全体解説テロップ</label>
+                  <textarea
+                    rows={3}
+                    value={activeStep.description ?? ''}
+                    onChange={(e) =>
+                      updateStep(activeStep.id, (s) => ({ ...s, description: e.target.value }))
+                    }
+                    className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs text-white focus:border-amber-400 focus:outline-none"
+                  />
+                </div>
+
+                {/* Selected actor fine tuning */}
+                {selectedActorDef && activeStep.actors[selectedActorDef.id] && (
+                  <div className="border-t border-slate-800 pt-2.5">
+                    <div className="mb-2 font-bold text-sky-300">
+                      選択中アクター: {selectedActorDef.name} ({selectedActorDef.id})
+                    </div>
+                    <div className="grid grid-cols-3 gap-2">
+                      <div>
+                        <label className="block text-[10px] text-slate-400">X (m)</label>
+                        <input
+                          type="number"
+                          step={0.5}
+                          value={activeStep.actors[selectedActorDef.id].x}
+                          onChange={(e) => {
+                            const x = parseFloat(e.target.value) || 0;
+                            updateStep(activeStep.id, (s) => ({
+                              ...s,
+                              actors: {
+                                ...s.actors,
+                                [selectedActorDef.id]: {
+                                  ...s.actors[selectedActorDef.id],
+                                  x,
+                                },
+                              },
+                            }));
+                          }}
+                          className="w-full rounded border border-slate-700 bg-slate-900 px-1.5 py-1 font-mono text-xs text-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] text-slate-400">Y (m)</label>
+                        <input
+                          type="number"
+                          step={0.5}
+                          value={activeStep.actors[selectedActorDef.id].y}
+                          onChange={(e) => {
+                            const y = parseFloat(e.target.value) || 0;
+                            updateStep(activeStep.id, (s) => ({
+                              ...s,
+                              actors: {
+                                ...s.actors,
+                                [selectedActorDef.id]: {
+                                  ...s.actors[selectedActorDef.id],
+                                  y,
+                                },
+                              },
+                            }));
+                          }}
+                          className="w-full rounded border border-slate-700 bg-slate-900 px-1.5 py-1 font-mono text-xs text-white"
+                        />
+                      </div>
+                      {selectedActorDef.kind === 'boss' && (
+                        <div>
+                          <label className="block text-[10px] text-slate-400">向き (°)</label>
+                          <input
+                            type="number"
+                            step={15}
+                            value={activeStep.actors[selectedActorDef.id].facing ?? 0}
+                            onChange={(e) => {
+                              const facing = ((parseFloat(e.target.value) || 0) + 360) % 360;
+                              updateStep(activeStep.id, (s) => ({
+                                ...s,
+                                actors: {
+                                  ...s.actors,
+                                  [selectedActorDef.id]: {
+                                    ...s.actors[selectedActorDef.id],
+                                    facing,
+                                  },
+                                },
+                              }));
+                            }}
+                            className="w-full rounded border border-slate-700 bg-slate-900 px-1.5 py-1 font-mono text-xs text-white"
+                          />
+                        </div>
+                      )}
+                    </div>
+
+                    {selectedActorDef.kind === 'player' && (
+                      <div className="mt-2">
+                        <label className="mb-1 block text-[10px] text-slate-400">
+                          このステップの {selectedActorDef.name} 専用メモ
+                        </label>
+                        <input
+                          type="text"
+                          value={activeStep.roleNotes?.[selectedActorDef.id] ?? ''}
+                          onChange={(e) =>
+                            updateStep(activeStep.id, (s) => ({
+                              ...s,
+                              roleNotes: {
+                                ...(s.roleNotes ?? {}),
+                                [selectedActorDef.id]: e.target.value,
+                              },
+                            }))
+                          }
+                          placeholder="例：北西の塔を踏む"
+                          className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-white"
+                        />
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Quick step switcher */}
+            <div>
+              <div className="mb-1.5 text-[11px] font-bold text-slate-400">ステップ一覧</div>
+              <div className="space-y-1">
+                {sortedSteps.map((s, idx) => (
+                  <button
+                    key={s.id}
+                    onClick={() => onSeek(s.time)}
+                    className={`flex w-full items-center justify-between rounded-md border px-2.5 py-1.5 text-left transition ${
+                      activeStep?.id === s.id
+                        ? 'border-amber-500/60 bg-amber-500/15 text-white'
+                        : 'border-slate-800 bg-slate-950/50 text-slate-300 hover:bg-slate-800'
+                    }`}
+                  >
+                    <span className="truncate">
+                      <span className="mr-1.5 font-mono text-amber-400">#{idx + 1}</span>
+                      {s.title}
+                    </span>
+                    <span className="ml-2 shrink-0 font-mono text-[11px] text-slate-400">
+                      {s.time.toFixed(1)}s
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* === MECHANICS TAB === */}
+        {tab === 'mechanics' && (
+          <div className="space-y-4">
+            {/* Add palette */}
+            <div>
+              <div className="mb-1.5 text-[11px] font-bold text-slate-400">
+                現在時刻 ({currentTime.toFixed(1)}s) にギミック追加
+              </div>
+              <div className="grid grid-cols-3 gap-1.5">
+                {MECHANIC_PRESETS.map((p) => (
+                  <button
+                    key={p.type}
+                    onClick={() => {
+                      const created = createDefaultMechanic(p.type, currentTime);
+                      onUpdatePlan({ ...plan, mechanics: [...plan.mechanics, created] });
+                      onSelect({ kind: 'mechanic', id: created.id });
+                    }}
+                    className="flex items-center justify-center gap-1 rounded border border-slate-700 bg-slate-800/80 px-1.5 py-1.5 text-[11px] font-medium text-slate-200 transition hover:border-amber-400/50 hover:bg-slate-700 hover:text-amber-200"
+                  >
+                    <Plus className="h-3 w-3 shrink-0" />
+                    <span className="truncate">{p.label}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Selected mechanic inspector */}
+            {selectedMechanic && (
+              <div className="space-y-2.5 rounded-lg border border-sky-500/40 bg-slate-950/80 p-3">
+                <div className="flex items-center justify-between">
+                  <span className="font-bold text-sky-300">
+                    編集中: {selectedMechanic.label ?? selectedMechanic.type}
+                  </span>
+                  <button
+                    onClick={() => deleteMechanic(selectedMechanic.id)}
+                    className="rounded p-1 text-rose-400 hover:bg-rose-500/20"
+                    title="削除"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+
+                <div>
+                  <label className="mb-0.5 block text-[10px] text-slate-400">ラベル</label>
+                  <input
+                    type="text"
+                    value={selectedMechanic.label ?? ''}
+                    onChange={(e) => updateMechanic(selectedMechanic.id, { label: e.target.value })}
+                    className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-white"
+                  />
+                </div>
+
+                <div className="grid grid-cols-3 gap-1.5">
+                  <div>
+                    <label className="block text-[10px] text-slate-400">開始(s)</label>
+                    <input
+                      type="number"
+                      step={0.1}
+                      value={selectedMechanic.startTime}
+                      onChange={(e) =>
+                        updateMechanic(selectedMechanic.id, {
+                          startTime: parseFloat(e.target.value) || 0,
+                        })
+                      }
+                      className="w-full rounded border border-slate-700 bg-slate-900 px-1.5 py-1 font-mono text-xs text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] text-slate-400">着弾(s)</label>
+                    <input
+                      type="number"
+                      step={0.1}
+                      value={selectedMechanic.resolveTime ?? selectedMechanic.endTime}
+                      onChange={(e) =>
+                        updateMechanic(selectedMechanic.id, {
+                          resolveTime: parseFloat(e.target.value) || 0,
+                        })
+                      }
+                      className="w-full rounded border border-slate-700 bg-slate-900 px-1.5 py-1 font-mono text-xs text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] text-slate-400">終了(s)</label>
+                    <input
+                      type="number"
+                      step={0.1}
+                      value={selectedMechanic.endTime}
+                      onChange={(e) =>
+                        updateMechanic(selectedMechanic.id, {
+                          endTime: parseFloat(e.target.value) || 0,
+                        })
+                      }
+                      className="w-full rounded border border-slate-700 bg-slate-900 px-1.5 py-1 font-mono text-xs text-white"
+                    />
+                  </div>
+                </div>
+
+                {/* Type-specific properties */}
+                {(selectedMechanic.type === 'aoe_circle' || selectedMechanic.type === 'stack') && (
+                  <>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="block text-[10px] text-slate-400">追従アクター</label>
+                        <select
+                          value={selectedMechanic.targetActorId ?? ''}
+                          onChange={(e) =>
+                            updateMechanic(selectedMechanic.id, {
+                              targetActorId: e.target.value || undefined,
+                            })
+                          }
+                          className="w-full rounded border border-slate-700 bg-slate-900 px-1.5 py-1 text-xs text-white"
+                        >
+                          <option value="">固定座標</option>
+                          {actorOptions.map((a) => (
+                            <option key={a.id} value={a.id}>
+                              {a.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[10px] text-slate-400">半径 (m)</label>
+                        <input
+                          type="number"
+                          step={0.5}
+                          min={0.5}
+                          value={selectedMechanic.radius}
+                          onChange={(e) =>
+                            updateMechanic(selectedMechanic.id, {
+                              radius: parseFloat(e.target.value) || 1,
+                            })
+                          }
+                          className="w-full rounded border border-slate-700 bg-slate-900 px-1.5 py-1 font-mono text-xs text-white"
+                        />
+                      </div>
+                    </div>
+                  </>
+                )}
+
+                {selectedMechanic.type === 'aoe_donut' && (
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[10px] text-slate-400">内半径 (m)</label>
+                      <input
+                        type="number"
+                        step={0.5}
+                        value={selectedMechanic.innerRadius}
+                        onChange={(e) =>
+                          updateMechanic(selectedMechanic.id, {
+                            innerRadius: parseFloat(e.target.value) || 1,
+                          })
+                        }
+                        className="w-full rounded border border-slate-700 bg-slate-900 px-1.5 py-1 font-mono text-xs text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-slate-400">外半径 (m)</label>
+                      <input
+                        type="number"
+                        step={0.5}
+                        value={selectedMechanic.outerRadius}
+                        onChange={(e) =>
+                          updateMechanic(selectedMechanic.id, {
+                            outerRadius: parseFloat(e.target.value) || 2,
+                          })
+                        }
+                        className="w-full rounded border border-slate-700 bg-slate-900 px-1.5 py-1 font-mono text-xs text-white"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {selectedMechanic.type === 'aoe_cone' && (
+                  <div className="grid grid-cols-3 gap-1.5">
+                    <div>
+                      <label className="block text-[10px] text-slate-400">角度(°)</label>
+                      <input
+                        type="number"
+                        step={15}
+                        value={selectedMechanic.angle ?? 0}
+                        onChange={(e) =>
+                          updateMechanic(selectedMechanic.id, {
+                            angle: parseFloat(e.target.value) || 0,
+                          })
+                        }
+                        className="w-full rounded border border-slate-700 bg-slate-900 px-1.5 py-1 font-mono text-xs text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-slate-400">開き角(°)</label>
+                      <input
+                        type="number"
+                        step={15}
+                        value={selectedMechanic.spreadAngle}
+                        onChange={(e) =>
+                          updateMechanic(selectedMechanic.id, {
+                            spreadAngle: parseFloat(e.target.value) || 60,
+                          })
+                        }
+                        className="w-full rounded border border-slate-700 bg-slate-900 px-1.5 py-1 font-mono text-xs text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-slate-400">距離(m)</label>
+                      <input
+                        type="number"
+                        step={1}
+                        value={selectedMechanic.radius}
+                        onChange={(e) =>
+                          updateMechanic(selectedMechanic.id, {
+                            radius: parseFloat(e.target.value) || 10,
+                          })
+                        }
+                        className="w-full rounded border border-slate-700 bg-slate-900 px-1.5 py-1 font-mono text-xs text-white"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {(selectedMechanic.type === 'aoe_line' || selectedMechanic.type === 'aoe_cross') && (
+                  <div className="grid grid-cols-3 gap-1.5">
+                    <div>
+                      <label className="block text-[10px] text-slate-400">幅 (m)</label>
+                      <input
+                        type="number"
+                        step={0.5}
+                        value={selectedMechanic.width}
+                        onChange={(e) =>
+                          updateMechanic(selectedMechanic.id, {
+                            width: parseFloat(e.target.value) || 2,
+                          })
+                        }
+                        className="w-full rounded border border-slate-700 bg-slate-900 px-1.5 py-1 font-mono text-xs text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-slate-400">長さ (m)</label>
+                      <input
+                        type="number"
+                        step={1}
+                        value={selectedMechanic.length}
+                        onChange={(e) =>
+                          updateMechanic(selectedMechanic.id, {
+                            length: parseFloat(e.target.value) || 10,
+                          })
+                        }
+                        className="w-full rounded border border-slate-700 bg-slate-900 px-1.5 py-1 font-mono text-xs text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-slate-400">角度 (°)</label>
+                      <input
+                        type="number"
+                        step={15}
+                        value={selectedMechanic.angle ?? 0}
+                        onChange={(e) =>
+                          updateMechanic(selectedMechanic.id, {
+                            angle: parseFloat(e.target.value) || 0,
+                          })
+                        }
+                        className="w-full rounded border border-slate-700 bg-slate-900 px-1.5 py-1 font-mono text-xs text-white"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {selectedMechanic.type === 'tower' && (
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[10px] text-slate-400">半径 (m)</label>
+                      <input
+                        type="number"
+                        step={0.5}
+                        value={selectedMechanic.radius}
+                        onChange={(e) =>
+                          updateMechanic(selectedMechanic.id, {
+                            radius: parseFloat(e.target.value) || 2,
+                          })
+                        }
+                        className="w-full rounded border border-slate-700 bg-slate-900 px-1.5 py-1 font-mono text-xs text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-slate-400">必要人数</label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={8}
+                        value={selectedMechanic.requiredCount ?? 1}
+                        onChange={(e) =>
+                          updateMechanic(selectedMechanic.id, {
+                            requiredCount: parseInt(e.target.value, 10) || 1,
+                          })
+                        }
+                        className="w-full rounded border border-slate-700 bg-slate-900 px-1.5 py-1 font-mono text-xs text-white"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {selectedMechanic.type === 'tether' && (
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[10px] text-slate-400">始点アクター</label>
+                      <select
+                        value={selectedMechanic.fromActorId ?? ''}
+                        onChange={(e) =>
+                          updateMechanic(selectedMechanic.id, { fromActorId: e.target.value })
+                        }
+                        className="w-full rounded border border-slate-700 bg-slate-900 px-1.5 py-1 text-xs text-white"
+                      >
+                        {actorOptions.map((a) => (
+                          <option key={a.id} value={a.id}>
+                            {a.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-slate-400">終点アクター</label>
+                      <select
+                        value={selectedMechanic.toActorId ?? ''}
+                        onChange={(e) =>
+                          updateMechanic(selectedMechanic.id, { toActorId: e.target.value })
+                        }
+                        className="w-full rounded border border-slate-700 bg-slate-900 px-1.5 py-1 text-xs text-white"
+                      >
+                        {actorOptions.map((a) => (
+                          <option key={a.id} value={a.id}>
+                            {a.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                )}
+
+                {selectedMechanic.type === 'cast' && (
+                  <div>
+                    <label className="block text-[10px] text-slate-400">詠唱スキル名</label>
+                    <input
+                      type="text"
+                      value={selectedMechanic.castName}
+                      onChange={(e) =>
+                        updateMechanic(selectedMechanic.id, { castName: e.target.value })
+                      }
+                      className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-white"
+                    />
+                  </div>
+                )}
+
+                {selectedMechanic.type === 'debuff' && (
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[10px] text-slate-400">対象アクター</label>
+                      <select
+                        value={selectedMechanic.actorId}
+                        onChange={(e) =>
+                          updateMechanic(selectedMechanic.id, { actorId: e.target.value })
+                        }
+                        className="w-full rounded border border-slate-700 bg-slate-900 px-1.5 py-1 text-xs text-white"
+                      >
+                        {actorOptions.map((a) => (
+                          <option key={a.id} value={a.id}>
+                            {a.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-slate-400">短縮文字 (1-2文字)</label>
+                      <input
+                        type="text"
+                        maxLength={2}
+                        value={selectedMechanic.shortLabel}
+                        onChange={(e) =>
+                          updateMechanic(selectedMechanic.id, { shortLabel: e.target.value })
+                        }
+                        className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-white"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {selectedMechanic.type === 'head_marker' && (
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[10px] text-slate-400">対象アクター</label>
+                      <select
+                        value={selectedMechanic.actorId}
+                        onChange={(e) =>
+                          updateMechanic(selectedMechanic.id, { actorId: e.target.value })
+                        }
+                        className="w-full rounded border border-slate-700 bg-slate-900 px-1.5 py-1 text-xs text-white"
+                      >
+                        {actorOptions.map((a) => (
+                          <option key={a.id} value={a.id}>
+                            {a.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-slate-400">マーカー文字</label>
+                      <input
+                        type="text"
+                        maxLength={2}
+                        value={selectedMechanic.markerText}
+                        onChange={(e) =>
+                          updateMechanic(selectedMechanic.id, { markerText: e.target.value })
+                        }
+                        className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-white"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* List of all mechanics */}
+            <div>
+              <div className="mb-1.5 text-[11px] font-bold text-slate-400">
+                登録済みギミック ({plan.mechanics.length})
+              </div>
+              <div className="space-y-1">
+                {plan.mechanics.map((m) => {
+                  const isSel = selection?.kind === 'mechanic' && selection.id === m.id;
+                  return (
+                    <div
+                      key={m.id}
+                      onClick={() => {
+                        onSelect({ kind: 'mechanic', id: m.id });
+                        onSeek(m.startTime + 0.1);
+                      }}
+                      className={`flex cursor-pointer items-center justify-between rounded border px-2 py-1.5 transition ${
+                        isSel
+                          ? 'border-sky-400 bg-sky-500/15 text-white'
+                          : 'border-slate-800 bg-slate-950/60 text-slate-300 hover:bg-slate-800'
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate font-medium">
+                          {m.type === 'cast'
+                            ? `詠唱: ${m.castName}`
+                            : m.label || `${m.type}`}
+                        </div>
+                        <div className="font-mono text-[10px] text-slate-400">
+                          {m.startTime.toFixed(1)}s → {m.endTime.toFixed(1)}s
+                        </div>
+                      </div>
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          deleteMechanic(m.id);
+                        }}
+                        className="ml-2 rounded p-1 text-slate-500 hover:bg-rose-500/20 hover:text-rose-400"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* === ARENA TAB === */}
+        {tab === 'arena' && (
+          <div className="space-y-4">
+            <div className="space-y-2.5 rounded-lg border border-slate-800 bg-slate-950/60 p-3">
+              <div className="font-bold text-amber-300">基本情報</div>
+              <div>
+                <label className="mb-1 block text-[11px] text-slate-400">タイトル</label>
+                <input
+                  type="text"
+                  value={plan.title}
+                  onChange={(e) => onUpdatePlan({ ...plan, title: e.target.value })}
+                  className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs text-white"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] text-slate-400">総再生時間 (秒)</label>
+                <input
+                  type="number"
+                  min={2}
+                  step={1}
+                  value={plan.duration}
+                  onChange={(e) =>
+                    onUpdatePlan({ ...plan, duration: Math.max(2, parseFloat(e.target.value) || 10) })
+                  }
+                  className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1.5 font-mono text-xs text-white"
+                />
+              </div>
+            </div>
+
+            <div className="space-y-2.5 rounded-lg border border-slate-800 bg-slate-950/60 p-3">
+              <div className="font-bold text-amber-300">フィールド形状・床模様</div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="mb-1 block text-[11px] text-slate-400">形状</label>
+                  <select
+                    value={plan.arena.shape}
+                    onChange={(e) =>
+                      onUpdatePlan({
+                        ...plan,
+                        arena: {
+                          ...plan.arena,
+                          shape: e.target.value as 'circle' | 'square',
+                        },
+                      })
+                    }
+                    className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs text-white"
+                  >
+                    <option value="circle">円形</option>
+                    <option value="square">正方形</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] text-slate-400">半径 (m)</label>
+                  <input
+                    type="number"
+                    min={10}
+                    max={40}
+                    value={plan.arena.radius}
+                    onChange={(e) =>
+                      onUpdatePlan({
+                        ...plan,
+                        arena: {
+                          ...plan.arena,
+                          radius: Math.max(10, parseFloat(e.target.value) || 20),
+                        },
+                      })
+                    }
+                    className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1.5 font-mono text-xs text-white"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-[11px] text-slate-400">床模様プリセット</label>
+                <select
+                  value={plan.arena.pattern}
+                  onChange={(e) =>
+                    onUpdatePlan({
+                      ...plan,
+                      arena: { ...plan.arena, pattern: e.target.value as ArenaPattern },
+                    })
+                  }
+                  className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs text-white"
+                >
+                  <option value="radial8">8方向放射＋同心円</option>
+                  <option value="tiles4x4">4×4 零式タイル</option>
+                  <option value="grid">5m グリッド</option>
+                  <option value="rings">同心円＋十字</option>
+                  <option value="none">無地</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="mb-1 flex items-center gap-1 text-[11px] text-slate-400">
+                  <Image className="h-3.5 w-3.5" />
+                  背景画像（フロア図差し替え）
+                </label>
+                <div className="flex items-center gap-2">
+                  <label className="cursor-pointer rounded border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-[11px] font-medium text-slate-200 hover:bg-slate-700">
+                    画像を選択
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={handleBgImageUpload}
+                      className="hidden"
+                    />
+                  </label>
+                  {plan.arena.backgroundImage && (
+                    <button
+                      onClick={() =>
+                        onUpdatePlan({
+                          ...plan,
+                          arena: { ...plan.arena, backgroundImage: undefined },
+                        })
+                      }
+                      className="rounded border border-rose-500/40 bg-rose-500/10 px-2 py-1 text-[11px] text-rose-300 hover:bg-rose-500/20"
+                    >
+                      クリア
+                    </button>
+                  )}
+                </div>
+                {plan.arena.backgroundImage && (
+                  <div className="mt-2">
+                    <label className="block text-[10px] text-slate-400">
+                      背景不透明度: {Math.round((plan.arena.backgroundOpacity ?? 0.4) * 100)}%
+                    </label>
+                    <input
+                      type="range"
+                      min={0.1}
+                      max={1}
+                      step={0.05}
+                      value={plan.arena.backgroundOpacity ?? 0.4}
+                      onChange={(e) =>
+                        onUpdatePlan({
+                          ...plan,
+                          arena: {
+                            ...plan.arena,
+                            backgroundOpacity: parseFloat(e.target.value),
+                          },
+                        })
+                      }
+                      className="w-full accent-amber-400"
+                    />
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="space-y-2 rounded-lg border border-slate-800 bg-slate-950/60 p-3">
+              <div className="font-bold text-amber-300">フィールドマーカー (ドラッグ移動可)</div>
+              <div className="grid grid-cols-4 gap-1.5">
+                {plan.arena.markers.map((mk) => (
+                  <div
+                    key={mk.id}
+                    className="flex items-center justify-between rounded border border-slate-800 bg-slate-900 px-2 py-1"
+                  >
+                    <span className="font-bold" style={{ color: mk.color }}>
+                      {mk.label}
+                    </span>
+                    <button
+                      onClick={() =>
+                        onUpdatePlan({
+                          ...plan,
+                          arena: {
+                            ...plan.arena,
+                            markers: plan.arena.markers.filter((m) => m.id !== mk.id),
+                          },
+                        })
+                      }
+                      className="text-slate-500 hover:text-rose-400"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* === JSON TAB === */}
+        {tab === 'json' && (
+          <div className="flex h-full flex-col space-y-2.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                onClick={handleApplyJson}
+                className="flex items-center gap-1 rounded bg-amber-500 px-2.5 py-1.5 text-xs font-bold text-slate-950 hover:bg-amber-400"
+              >
+                <Check className="h-3.5 w-3.5" />
+                JSONを適用
+              </button>
+              <button
+                onClick={handleCopyJson}
+                className="flex items-center gap-1 rounded border border-slate-700 bg-slate-800 px-2 py-1.5 text-xs text-slate-200 hover:bg-slate-700"
+              >
+                <Copy className="h-3.5 w-3.5" />
+                {copied ? 'コピー済' : 'コピー'}
+              </button>
+              <button
+                onClick={onExportJson}
+                className="flex items-center gap-1 rounded border border-slate-700 bg-slate-800 px-2 py-1.5 text-xs text-slate-200 hover:bg-slate-700"
+              >
+                <Download className="h-3.5 w-3.5" />
+                保存
+              </button>
+              <label className="flex cursor-pointer items-center gap-1 rounded border border-slate-700 bg-slate-800 px-2 py-1.5 text-xs text-slate-200 hover:bg-slate-700">
+                <Upload className="h-3.5 w-3.5" />
+                読込
+                <input
+                  type="file"
+                  accept=".json,application/json"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) onImportFile(f);
+                    e.target.value = '';
+                  }}
+                  className="hidden"
+                />
+              </label>
+            </div>
+
+            {jsonErrors.length > 0 && (
+              <div className="rounded border border-rose-500/50 bg-rose-500/15 p-2 text-[11px] text-rose-200">
+                {jsonErrors.map((err, i) => (
+                  <div key={i}>• {err}</div>
+                ))}
+              </div>
+            )}
+
+            <textarea
+              value={jsonText}
+              onChange={(e) => setJsonText(e.target.value)}
+              spellCheck={false}
+              className="min-h-[420px] flex-1 resize-none rounded-lg border border-slate-700 bg-slate-950 p-2.5 font-mono text-[11px] leading-relaxed text-emerald-200 focus:border-amber-400 focus:outline-none"
+            />
+          </div>
+        )}
+      </div>
+    </aside>
+  );
+};
