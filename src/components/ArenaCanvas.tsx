@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   EvaluatedActor,
   EvaluatedFrame,
@@ -18,9 +18,19 @@ import {
 
 export type SelectionTarget =
   | { kind: 'actor'; id: string }
-  | { kind: 'mechanic'; id: string }
+  | { kind: 'mechanic'; ids: string[] }
   | { kind: 'marker'; id: string }
   | null;
+
+export interface ViewportState {
+  zoom: number;
+  panX: number;
+  panY: number;
+}
+
+export const MIN_ZOOM = 0.5;
+export const MAX_ZOOM = 6;
+export const DEFAULT_VIEWPORT: ViewportState = { zoom: 1, panX: 0, panY: 0 };
 
 interface ArenaCanvasProps {
   plan: StrategyPlan;
@@ -30,11 +40,14 @@ interface ArenaCanvasProps {
   showJobNames: boolean;
   showTrajectories: boolean;
   selection: SelectionTarget;
+  viewport: ViewportState;
+  onViewportChange: (next: ViewportState) => void;
   onSelect: (target: SelectionTarget) => void;
   onMoveActor: (actorId: string, x: number, y: number) => void;
   onRotateActor: (actorId: string, facing: number) => void;
   onMoveMarker: (markerId: string, x: number, y: number) => void;
   onUpdateMechanic: (mechanicId: string, patch: Partial<MechanicEvent>) => void;
+  onUpdateMechanics: (updates: Array<{ id: string; patch: Partial<MechanicEvent> }>) => void;
   onDragEnd?: () => void;
 }
 
@@ -56,11 +69,80 @@ type MechanicHandleKind =
   | 'tether_from'
   | 'tether_to';
 
+type MovableMechanicSnapshot =
+  | { kind: 'xy'; id: string; x: number; y: number }
+  | {
+      kind: 'tether';
+      id: string;
+      moveFrom: boolean;
+      fromX: number;
+      fromY: number;
+      moveTo: boolean;
+      toX: number;
+      toY: number;
+    };
+
+function getMovableSnapshot(ev: MechanicEvent): MovableMechanicSnapshot | null {
+  if (ev.type === 'tower') {
+    return { kind: 'xy', id: ev.id, x: ev.x, y: ev.y };
+  }
+  if (
+    ev.type === 'aoe_circle' ||
+    ev.type === 'aoe_donut' ||
+    ev.type === 'aoe_cross' ||
+    ev.type === 'stack'
+  ) {
+    if (!ev.targetActorId) {
+      return { kind: 'xy', id: ev.id, x: ev.x ?? 0, y: ev.y ?? 0 };
+    }
+    return null;
+  }
+  if (ev.type === 'aoe_cone' || ev.type === 'aoe_line' || ev.type === 'knockback') {
+    if (!ev.sourceActorId) {
+      return { kind: 'xy', id: ev.id, x: ev.x ?? 0, y: ev.y ?? 0 };
+    }
+    return null;
+  }
+  if (ev.type === 'tether') {
+    if (!ev.fromActorId || !ev.toActorId) {
+      return {
+        kind: 'tether',
+        id: ev.id,
+        moveFrom: !ev.fromActorId,
+        fromX: ev.fromX ?? 0,
+        fromY: ev.fromY ?? 0,
+        moveTo: !ev.toActorId,
+        toX: ev.toX ?? 0,
+        toY: ev.toY ?? 0,
+      };
+    }
+    return null;
+  }
+  return null;
+}
+
 type DragState =
+  | {
+      kind: 'pan';
+      button: number;
+      startClientX: number;
+      startClientY: number;
+      startPanX: number;
+      startPanY: number;
+      moved: boolean;
+      clickTarget?: SelectionTarget;
+    }
   | { kind: 'actor'; id: string }
   | { kind: 'actor_rotate'; id: string }
   | { kind: 'marker'; id: string }
-  | { kind: 'mechanic'; id: string; offsetX: number; offsetY: number }
+  | {
+      kind: 'mechanics';
+      startX: number;
+      startY: number;
+      items: MovableMechanicSnapshot[];
+      moved: boolean;
+      collapseToId?: string;
+    }
   | { kind: 'mechanic_handle'; id: string; handle: MechanicHandleKind }
   | null;
 
@@ -102,21 +184,30 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
   showJobNames,
   showTrajectories,
   selection,
+  viewport,
+  onViewportChange,
   onSelect,
   onMoveActor,
   onRotateActor,
   onMoveMarker,
   onUpdateMechanic,
+  onUpdateMechanics,
   onDragEnd,
 }) => {
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const viewportRef = useRef<ViewportState>(viewport);
+  viewportRef.current = viewport;
   const [dragState, setDragState] = useState<DragState>(null);
   const [dragHud, setDragHud] = useState<DragHud | null>(null);
 
   const r = plan.arena.radius;
-  const pad = r * 0.24;
-  const viewMin = -(r + pad);
+  const pad = r * 0.42;
   const viewSize = (r + pad) * 2;
+  const maxPan = r + pad;
+  const vbWidth = viewSize / viewport.zoom;
+  const vbHeight = viewSize / viewport.zoom;
+  const vbMinX = viewport.panX - vbWidth / 2;
+  const vbMinY = viewport.panY - vbHeight / 2;
 
   const clientToWorld = (
     clientX: number,
@@ -140,6 +231,45 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
     };
   };
 
+  useEffect(() => {
+    const svg = svgRef.current;
+    if (!svg) return;
+
+    const handleWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const current = viewportRef.current;
+      const deltaPixels =
+        e.deltaMode === 1 ? e.deltaY * 33 : e.deltaMode === 2 ? e.deltaY * 400 : e.deltaY;
+      if (deltaPixels === 0) return;
+
+      const factor = Math.exp(-deltaPixels * 0.0015);
+      const nextZoom = clamp(current.zoom * factor, MIN_ZOOM, MAX_ZOOM);
+      if (Math.abs(nextZoom - current.zoom) < 1e-6) return;
+
+      const pt = svg.createSVGPoint();
+      pt.x = e.clientX;
+      pt.y = e.clientY;
+      const ctm = svg.getScreenCTM();
+      if (!ctm) {
+        onViewportChange({ ...current, zoom: nextZoom });
+        return;
+      }
+      const before = pt.matrixTransform(ctm.inverse());
+      const ratio = current.zoom / nextZoom;
+      const nextPanX = clamp(before.x - (before.x - current.panX) * ratio, -maxPan, maxPan);
+      const nextPanY = clamp(before.y - (before.y - current.panY) * ratio, -maxPan, maxPan);
+
+      onViewportChange({
+        zoom: nextZoom,
+        panX: nextPanX,
+        panY: nextPanY,
+      });
+    };
+
+    svg.addEventListener('wheel', handleWheel, { passive: false });
+    return () => svg.removeEventListener('wheel', handleWheel);
+  }, [maxPan, onViewportChange]);
+
   const capturePointer = (pointerId: number) => {
     try {
       svgRef.current?.setPointerCapture(pointerId);
@@ -149,7 +279,34 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
   };
 
   const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
-    if (!dragState || mode !== 'edit') return;
+    if (!dragState) return;
+
+    if (dragState.kind === 'pan') {
+      const dxPx = e.clientX - dragState.startClientX;
+      const dyPx = e.clientY - dragState.startClientY;
+      if (!dragState.moved && Math.hypot(dxPx, dyPx) < 4) {
+        return;
+      }
+      if (!dragState.moved) {
+        dragState.moved = true;
+      }
+      const svg = svgRef.current;
+      if (!svg) return;
+      const rect = svg.getBoundingClientRect();
+      const minDim = Math.min(rect.width, rect.height);
+      if (minDim <= 0) return;
+      const pxPerWorld = minDim / (viewSize / viewport.zoom);
+      const nextPanX = clamp(dragState.startPanX - dxPx / pxPerWorld, -maxPan, maxPan);
+      const nextPanY = clamp(dragState.startPanY - dyPx / pxPerWorld, -maxPan, maxPan);
+      onViewportChange({
+        zoom: viewport.zoom,
+        panX: nextPanX,
+        panY: nextPanY,
+      });
+      return;
+    }
+
+    if (mode !== 'edit') return;
 
     if (dragState.kind === 'actor') {
       const { x, y } = clientToWorld(e.clientX, e.clientY);
@@ -164,12 +321,105 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
     } else if (dragState.kind === 'marker') {
       const { x, y } = clientToWorld(e.clientX, e.clientY);
       onMoveMarker(dragState.id, round1(x), round1(y));
-    } else if (dragState.kind === 'mechanic') {
-      const { x, y } = clientToWorld(e.clientX, e.clientY, false);
-      const nx = clamp(round1(x + dragState.offsetX), -(r + 4), r + 4);
-      const ny = clamp(round1(y + dragState.offsetY), -(r + 4), r + 4);
-      onUpdateMechanic(dragState.id, { x: nx, y: ny } as Partial<MechanicEvent>);
-      setDragHud({ x: nx, y: ny, text: `(${nx.toFixed(1)}, ${ny.toFixed(1)})` });
+    } else if (dragState.kind === 'mechanics') {
+      const world = clientToWorld(e.clientX, e.clientY, false);
+      const rawDx = world.x - dragState.startX;
+      const rawDy = world.y - dragState.startY;
+      if (!dragState.moved && Math.hypot(rawDx, rawDy) < 0.15) {
+        return;
+      }
+      if (!dragState.moved) {
+        dragState.moved = true;
+      }
+      const limit = r + 4;
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minY = Infinity;
+      let maxY = -Infinity;
+      for (const item of dragState.items) {
+        if (item.kind === 'xy') {
+          minX = Math.min(minX, item.x);
+          maxX = Math.max(maxX, item.x);
+          minY = Math.min(minY, item.y);
+          maxY = Math.max(maxY, item.y);
+        } else {
+          if (item.moveFrom) {
+            minX = Math.min(minX, item.fromX);
+            maxX = Math.max(maxX, item.fromX);
+            minY = Math.min(minY, item.fromY);
+            maxY = Math.max(maxY, item.fromY);
+          }
+          if (item.moveTo) {
+            minX = Math.min(minX, item.toX);
+            maxX = Math.max(maxX, item.toX);
+            minY = Math.min(minY, item.toY);
+            maxY = Math.max(maxY, item.toY);
+          }
+        }
+      }
+      const minDx = -limit - minX;
+      const maxDx = limit - maxX;
+      const minDy = -limit - minY;
+      const maxDy = limit - maxY;
+      const dx = minDx <= maxDx ? clamp(round1(rawDx), minDx, maxDx) : round1(rawDx);
+      const dy = minDy <= maxDy ? clamp(round1(rawDy), minDy, maxDy) : round1(rawDy);
+
+      const updates: Array<{ id: string; patch: Partial<MechanicEvent> }> = dragState.items.map(
+        (item) => {
+          if (item.kind === 'xy') {
+            return {
+              id: item.id,
+              patch: {
+                x: clamp(round1(item.x + dx), -limit, limit),
+                y: clamp(round1(item.y + dy), -limit, limit),
+              } as Partial<MechanicEvent>,
+            };
+          }
+          const patch: Partial<MechanicEvent> = {};
+          if (item.moveFrom) {
+            (patch as { fromX?: number; fromY?: number }).fromX = clamp(
+              round1(item.fromX + dx),
+              -limit,
+              limit
+            );
+            (patch as { fromX?: number; fromY?: number }).fromY = clamp(
+              round1(item.fromY + dy),
+              -limit,
+              limit
+            );
+          }
+          if (item.moveTo) {
+            (patch as { toX?: number; toY?: number }).toX = clamp(
+              round1(item.toX + dx),
+              -limit,
+              limit
+            );
+            (patch as { toX?: number; toY?: number }).toY = clamp(
+              round1(item.toY + dy),
+              -limit,
+              limit
+            );
+          }
+          return { id: item.id, patch };
+        }
+      );
+      onUpdateMechanics(updates);
+
+      if (dragState.items.length === 1 && dragState.items[0].kind === 'xy') {
+        const nx = clamp(round1(dragState.items[0].x + dx), -limit, limit);
+        const ny = clamp(round1(dragState.items[0].y + dy), -limit, limit);
+        setDragHud({ x: nx, y: ny, text: `(${nx.toFixed(1)}, ${ny.toFixed(1)})` });
+      } else {
+        const hudX = clamp((minX + maxX) / 2 + dx, -(r + 2), r + 2);
+        const hudY = clamp((minY + maxY) / 2 + dy, -(r + 2), r + 2);
+        const sx = dx >= 0 ? `+${dx.toFixed(1)}` : dx.toFixed(1);
+        const sy = dy >= 0 ? `+${dy.toFixed(1)}` : dy.toFixed(1);
+        setDragHud({
+          x: hudX,
+          y: hudY,
+          text: `${dragState.items.length}個移動 (${sx}, ${sy})`,
+        });
+      }
     } else if (dragState.kind === 'mechanic_handle') {
       const ev = plan.mechanics.find((m) => m.id === dragState.id);
       if (!ev) return;
@@ -379,9 +629,31 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
     }
   };
 
-  const handlePointerUp = () => {
+  const handlePointerUp = (e?: React.PointerEvent<SVGSVGElement>) => {
     if (dragState) {
-      onDragEnd?.();
+      if (dragState.kind === 'pan') {
+        if (!dragState.moved) {
+          if (dragState.clickTarget !== undefined) {
+            onSelect(dragState.clickTarget);
+          } else if (mode === 'edit' && dragState.button === 0) {
+            onSelect(null);
+          }
+        }
+      } else {
+        if (dragState.kind === 'mechanics' && !dragState.moved && dragState.collapseToId) {
+          onSelect({ kind: 'mechanic', ids: [dragState.collapseToId] });
+        }
+        if (dragState.kind !== 'mechanics' || dragState.moved) {
+          onDragEnd?.();
+        }
+      }
+    }
+    if (e && svgRef.current?.hasPointerCapture?.(e.pointerId)) {
+      try {
+        svgRef.current.releasePointerCapture(e.pointerId);
+      } catch {
+        // ignore
+      }
     }
     setDragState(null);
     setDragHud(null);
@@ -501,7 +773,7 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
 
     const related = isMechanicRelatedToActor(ev, focusActorId);
     const dimFactor = focusActorId && !related ? 0.22 : 1;
-    const isSelected = selection?.kind === 'mechanic' && selection.id === ev.id;
+    const isSelected = selection?.kind === 'mechanic' && selection.ids.includes(ev.id);
     const aoeBaseColor = ev.color ?? '#f97316';
     const fillOpacity = m.isResolving
       ? (0.55 + m.resolveFlash * 0.4) * dimFactor
@@ -509,24 +781,56 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
     const strokeOpacity = (m.isResolving ? 0.95 : 0.85) * dimFactor;
     const strokeColor = m.isResolving ? '#fffbeb' : aoeBaseColor;
 
-    const handleMechPointerDown = (
-      e: React.PointerEvent,
-      draggable: boolean,
-      curX = 0,
-      curY = 0
-    ) => {
-      if (mode !== 'edit') return;
+    const handleMechPointerDown = (e: React.PointerEvent) => {
+      if (mode !== 'edit' || e.button !== 0) return;
       e.stopPropagation();
-      onSelect({ kind: 'mechanic', id: ev.id });
-      if (draggable) {
+
+      const currentIds = selection?.kind === 'mechanic' ? selection.ids : [];
+      const alreadySelected = currentIds.includes(ev.id);
+
+      if (e.ctrlKey || e.metaKey) {
+        if (alreadySelected) {
+          const nextIds = currentIds.filter((id) => id !== ev.id);
+          onSelect(nextIds.length > 0 ? { kind: 'mechanic', ids: nextIds } : null);
+        } else {
+          onSelect({ kind: 'mechanic', ids: [...currentIds, ev.id] });
+        }
+        return;
+      }
+
+      let targetIds: string[];
+      let collapseToId: string | undefined;
+      if (alreadySelected && currentIds.length > 1) {
+        targetIds = currentIds;
+        collapseToId = ev.id;
+      } else {
+        targetIds = [ev.id];
+        if (!alreadySelected || currentIds.length !== 1) {
+          onSelect({ kind: 'mechanic', ids: [ev.id] });
+        }
+      }
+
+      const targetIdSet = new Set(targetIds);
+      const items: MovableMechanicSnapshot[] = [];
+      for (const mech of plan.mechanics) {
+        if (!targetIdSet.has(mech.id)) continue;
+        const snap = getMovableSnapshot(mech);
+        if (snap) items.push(snap);
+      }
+
+      if (items.length > 0) {
         const world = clientToWorld(e.clientX, e.clientY, false);
         capturePointer(e.pointerId);
         setDragState({
-          kind: 'mechanic',
-          id: ev.id,
-          offsetX: curX - world.x,
-          offsetY: curY - world.y,
+          kind: 'mechanics',
+          startX: world.x,
+          startY: world.y,
+          items,
+          moved: false,
+          collapseToId,
         });
+      } else if (collapseToId) {
+        onSelect({ kind: 'mechanic', ids: [collapseToId] });
       }
     };
 
@@ -538,7 +842,7 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
           <g
             key={ev.id}
             style={{ cursor: mode === 'edit' ? (draggable ? 'grab' : 'pointer') : 'default' }}
-            onPointerDown={(e) => handleMechPointerDown(e, draggable, pos.x, pos.y)}
+            onPointerDown={handleMechPointerDown}
           >
             <circle
               cx={pos.x}
@@ -573,7 +877,7 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
           <g
             key={ev.id}
             style={{ cursor: mode === 'edit' ? (draggable ? 'grab' : 'pointer') : 'default' }}
-            onPointerDown={(e) => handleMechPointerDown(e, draggable, pos.x, pos.y)}
+            onPointerDown={handleMechPointerDown}
           >
             <path
               d={path}
@@ -609,7 +913,7 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
             key={ev.id}
             clipPath="url(#arena-clip-loose)"
             style={{ cursor: mode === 'edit' ? (draggable ? 'grab' : 'pointer') : 'default' }}
-            onPointerDown={(e) => handleMechPointerDown(e, draggable, pos.x, pos.y)}
+            onPointerDown={handleMechPointerDown}
           >
             <path
               d={d}
@@ -645,7 +949,7 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
             key={ev.id}
             transform={`translate(${origin.x}, ${origin.y}) rotate(${angle})`}
             style={{ cursor: mode === 'edit' ? (draggable ? 'grab' : 'pointer') : 'default' }}
-            onPointerDown={(e) => handleMechPointerDown(e, draggable, origin.x, origin.y)}
+            onPointerDown={handleMechPointerDown}
           >
             <rect
               x={-ev.width / 2}
@@ -681,7 +985,7 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
             key={ev.id}
             transform={`translate(${pos.x}, ${pos.y}) rotate(${angle})`}
             style={{ cursor: mode === 'edit' ? (draggable ? 'grab' : 'pointer') : 'default' }}
-            onPointerDown={(e) => handleMechPointerDown(e, draggable, pos.x, pos.y)}
+            onPointerDown={handleMechPointerDown}
           >
             <rect
               x={-ev.width / 2}
@@ -720,7 +1024,7 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
             transform={`translate(${pos.x}, ${pos.y})`}
             opacity={dimFactor}
             style={{ cursor: mode === 'edit' ? (draggable ? 'grab' : 'pointer') : 'default' }}
-            onPointerDown={(e) => handleMechPointerDown(e, draggable, pos.x, pos.y)}
+            onPointerDown={handleMechPointerDown}
           >
             <circle
               r={ev.radius}
@@ -767,7 +1071,7 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
             transform={`translate(${ev.x}, ${ev.y})`}
             opacity={dimFactor}
             style={{ cursor: mode === 'edit' ? 'grab' : 'default' }}
-            onPointerDown={(e) => handleMechPointerDown(e, true, ev.x, ev.y)}
+            onPointerDown={handleMechPointerDown}
           >
             <circle
               r={ev.radius}
@@ -812,12 +1116,14 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
               : '#c084fc'
             : ev.color ?? '#f43f5e';
 
+        const draggable = !ev.fromActorId || !ev.toActorId;
+
         return (
           <g
             key={ev.id}
             opacity={dimFactor}
-            style={{ cursor: mode === 'edit' ? 'pointer' : 'default' }}
-            onPointerDown={(e) => handleMechPointerDown(e, false)}
+            style={{ cursor: mode === 'edit' ? (draggable ? 'grab' : 'pointer') : 'default' }}
+            onPointerDown={handleMechPointerDown}
           >
             {/* Outer glow */}
             <line
@@ -883,23 +1189,23 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
               transform={`translate(${pos.x}, ${pos.y}) rotate(${ang})`}
               opacity={dimFactor}
               style={{ cursor: mode === 'edit' ? (draggable ? 'grab' : 'pointer') : 'default' }}
-              onPointerDown={(e) => handleMechPointerDown(e, draggable, pos.x, pos.y)}
+              onPointerDown={handleMechPointerDown}
             >
               {[-6, 0, 6].map((offsetX) => (
                 <g key={offsetX} transform={`translate(${offsetX}, ${-wave * 4})`}>
                   <polyline
                     points="-1.3,1.2 0,-0.4 1.3,1.2"
                     fill="none"
-                    stroke={kbColor}
-                    strokeWidth={0.35}
+                    stroke={isSelected ? '#38bdf8' : kbColor}
+                    strokeWidth={isSelected ? 0.45 : 0.35}
                     strokeLinecap="round"
                     strokeLinejoin="round"
                   />
                   <polyline
                     points="-1.3,3.2 0,1.6 1.3,3.2"
                     fill="none"
-                    stroke={kbColor}
-                    strokeWidth={0.35}
+                    stroke={isSelected ? '#38bdf8' : kbColor}
+                    strokeWidth={isSelected ? 0.45 : 0.35}
                     strokeOpacity={0.65}
                     strokeLinecap="round"
                     strokeLinejoin="round"
@@ -917,7 +1223,7 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
             transform={`translate(${pos.x}, ${pos.y})`}
             opacity={dimFactor}
             style={{ cursor: mode === 'edit' ? (draggable ? 'grab' : 'pointer') : 'default' }}
-            onPointerDown={(e) => handleMechPointerDown(e, draggable, pos.x, pos.y)}
+            onPointerDown={handleMechPointerDown}
           >
             {/* Expanding pulse ring */}
             <circle
@@ -931,10 +1237,10 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
             <circle
               r={ev.distance}
               fill="none"
-              stroke={isSelected ? '#fde047' : kbColor}
-              strokeWidth={0.18}
+              stroke={isSelected ? '#38bdf8' : kbColor}
+              strokeWidth={isSelected ? 0.32 : 0.18}
               strokeDasharray="0.8 0.8"
-              strokeOpacity={0.55}
+              strokeOpacity={isSelected ? 0.9 : 0.55}
             />
             {/* 8 outward chevrons */}
             {[0, 45, 90, 135, 180, 225, 270, 315].map((a) => (
@@ -1043,7 +1349,7 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
         transform={`translate(${actor.x}, ${actor.y})`}
         style={{ cursor: mode === 'edit' ? 'grab' : 'default' }}
         onPointerDown={(e) => {
-          if (mode !== 'edit') return;
+          if (mode !== 'edit' || e.button !== 0) return;
           e.stopPropagation();
           onSelect({ kind: 'actor', id: actor.def.id });
           setDragState({ kind: 'actor', id: actor.def.id });
@@ -1096,6 +1402,7 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
               strokeWidth={0.18}
               style={{ cursor: 'crosshair' }}
               onPointerDown={(e) => {
+                if (e.button !== 0) return;
                 e.stopPropagation();
                 onSelect({ kind: 'actor', id: actor.def.id });
                 setDragState({ kind: 'actor_rotate', id: actor.def.id });
@@ -1142,11 +1449,24 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
         opacity={isFocused ? 1 : 0.28}
         style={{ cursor: mode === 'edit' ? 'grab' : 'pointer' }}
         onPointerDown={(e) => {
+          if (e.button !== 0) return;
           e.stopPropagation();
-          onSelect({ kind: 'actor', id: actor.def.id });
-          if (mode === 'edit') {
-            setDragState({ kind: 'actor', id: actor.def.id });
+          if (mode === 'view') {
+            capturePointer(e.pointerId);
+            setDragState({
+              kind: 'pan',
+              button: 0,
+              startClientX: e.clientX,
+              startClientY: e.clientY,
+              startPanX: viewport.panX,
+              startPanY: viewport.panY,
+              moved: false,
+              clickTarget: { kind: 'actor', id: actor.def.id },
+            });
+            return;
           }
+          onSelect({ kind: 'actor', id: actor.def.id });
+          setDragState({ kind: 'actor', id: actor.def.id });
         }}
       >
         {/* Highlight glow ring */}
@@ -1251,12 +1571,13 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
   };
 
   const renderSelectedMechanicHandles = () => {
-    if (mode !== 'edit' || selection?.kind !== 'mechanic') return null;
-    const active = frame.activeMechanics.find((m) => m.event.id === selection.id);
+    if (mode !== 'edit' || selection?.kind !== 'mechanic' || selection.ids.length !== 1) return null;
+    const active = frame.activeMechanics.find((m) => m.event.id === selection.ids[0]);
     if (!active) return null;
     const ev = active.event;
 
     const startHandleDrag = (e: React.PointerEvent, handle: MechanicHandleKind) => {
+      if (e.button !== 0) return;
       e.stopPropagation();
       capturePointer(e.pointerId);
       setDragState({ kind: 'mechanic_handle', id: ev.id, handle });
@@ -1674,16 +1995,44 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
   const bossActors = Object.values(frame.actors).filter((a) => a.visible && a.def.kind === 'boss');
   const playerActors = Object.values(frame.actors).filter((a) => a.visible && a.def.kind === 'player');
 
+  const isPanning = dragState?.kind === 'pan' && dragState.moved;
+  const svgCursorClass = isPanning
+    ? 'cursor-grabbing'
+    : mode === 'view' || viewport.zoom > 1.01
+      ? 'cursor-grab'
+      : 'cursor-default';
+
   return (
     <svg
       ref={svgRef}
-      viewBox={`${viewMin} ${viewMin} ${viewSize} ${viewSize}`}
-      className="h-full w-full select-none touch-none"
+      viewBox={`${vbMinX} ${vbMinY} ${vbWidth} ${vbHeight}`}
+      preserveAspectRatio="xMidYMid meet"
+      className={`h-full w-full select-none touch-none ${svgCursorClass}`}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
-      onPointerLeave={handlePointerUp}
-      onPointerDown={() => {
-        if (mode === 'edit') onSelect(null);
+      onPointerCancel={handlePointerUp}
+      onPointerLeave={(e) => {
+        if (!dragState || dragState.kind !== 'pan') {
+          handlePointerUp(e);
+        }
+      }}
+      onContextMenu={(e) => e.preventDefault()}
+      onPointerDown={(e) => {
+        if (e.button === 0 || e.button === 1 || e.button === 2) {
+          if (e.button === 1) {
+            e.preventDefault();
+          }
+          capturePointer(e.pointerId);
+          setDragState({
+            kind: 'pan',
+            button: e.button,
+            startClientX: e.clientX,
+            startClientY: e.clientY,
+            startPanX: viewport.panX,
+            startPanY: viewport.panY,
+            moved: false,
+          });
+        }
       }}
     >
       <defs>
@@ -1806,7 +2155,7 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
               transform={`translate(${mk.x}, ${mk.y})`}
               style={{ cursor: mode === 'edit' ? 'grab' : 'default' }}
               onPointerDown={(e) => {
-                if (mode !== 'edit') return;
+                if (mode !== 'edit' || e.button !== 0) return;
                 e.stopPropagation();
                 onSelect({ kind: 'marker', id: mk.id });
                 setDragState({ kind: 'marker', id: mk.id });

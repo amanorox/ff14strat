@@ -5,13 +5,23 @@ import {
   Eye,
   FilePlus2,
   Footprints,
+  Maximize2,
   Redo2,
   RotateCcw,
   Shield,
   Undo2,
   Upload,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
-import { ArenaCanvas, SelectionTarget } from './components/ArenaCanvas';
+import {
+  ArenaCanvas,
+  DEFAULT_VIEWPORT,
+  MAX_ZOOM,
+  MIN_ZOOM,
+  SelectionTarget,
+  ViewportState,
+} from './components/ArenaCanvas';
 import { CastBarOverlay } from './components/CastBarOverlay';
 import { EditSidebar } from './components/EditSidebar';
 import { TimelinePanel } from './components/TimelinePanel';
@@ -62,7 +72,8 @@ export function App() {
   const [showJobNames, setShowJobNames] = useState<boolean>(false);
   const [showTrajectories, setShowTrajectories] = useState<boolean>(true);
   const [selection, setSelection] = useState<SelectionTarget>(null);
-  const [clipboardMechanic, setClipboardMechanic] = useState<MechanicEvent | null>(null);
+  const [viewport, setViewport] = useState<ViewportState>(DEFAULT_VIEWPORT);
+  const [clipboardMechanics, setClipboardMechanics] = useState<MechanicEvent[]>([]);
   const [toast, setToast] = useState<string | null>(null);
 
   const toastTimerRef = useRef<number | null>(null);
@@ -151,91 +162,133 @@ export function App() {
   }, [history.future.length, showToast]);
 
   const handleCopyMechanic = useCallback(() => {
-    if (selection?.kind !== 'mechanic') return;
-    const mech = plan.mechanics.find((m) => m.id === selection.id);
-    if (!mech) return;
-    setClipboardMechanic(JSON.parse(JSON.stringify(mech)) as MechanicEvent);
+    if (selection?.kind !== 'mechanic' || selection.ids.length === 0) return;
+    const idSet = new Set(selection.ids);
+    const mechs = plan.mechanics.filter((m) => idSet.has(m.id));
+    if (mechs.length === 0) return;
+    setClipboardMechanics(JSON.parse(JSON.stringify(mechs)) as MechanicEvent[]);
     pasteCountRef.current = 0;
-    showToast(`ギミック「${mech.label || mech.type}」をコピーしました`);
+    if (mechs.length === 1) {
+      showToast(`ギミック「${mechs[0].label || mechs[0].type}」をコピーしました`);
+    } else {
+      showToast(`${mechs.length}個のギミックをコピーしました`);
+    }
   }, [plan.mechanics, selection, showToast]);
 
   const handleCutMechanic = useCallback(() => {
-    if (selection?.kind !== 'mechanic') return;
-    const mech = plan.mechanics.find((m) => m.id === selection.id);
-    if (!mech) return;
-    setClipboardMechanic(JSON.parse(JSON.stringify(mech)) as MechanicEvent);
+    if (selection?.kind !== 'mechanic' || selection.ids.length === 0) return;
+    const idSet = new Set(selection.ids);
+    const mechs = plan.mechanics.filter((m) => idSet.has(m.id));
+    if (mechs.length === 0) return;
+    setClipboardMechanics(JSON.parse(JSON.stringify(mechs)) as MechanicEvent[]);
     pasteCountRef.current = 0;
     updatePlan((prev) => ({
       ...prev,
-      mechanics: prev.mechanics.filter((m) => m.id !== mech.id),
+      mechanics: prev.mechanics.filter((m) => !idSet.has(m.id)),
     }));
     setSelection(null);
-    showToast(`ギミック「${mech.label || mech.type}」を切り取りました`);
+    if (mechs.length === 1) {
+      showToast(`ギミック「${mechs[0].label || mechs[0].type}」を切り取りました`);
+    } else {
+      showToast(`${mechs.length}個のギミックを切り取りました`);
+    }
+  }, [plan.mechanics, selection, showToast, updatePlan]);
+
+  const handleDeleteSelectedMechanics = useCallback(() => {
+    if (selection?.kind !== 'mechanic' || selection.ids.length === 0) return;
+    const idSet = new Set(selection.ids);
+    const mechs = plan.mechanics.filter((m) => idSet.has(m.id));
+    if (mechs.length === 0) return;
+    updatePlan((prev) => ({
+      ...prev,
+      mechanics: prev.mechanics.filter((m) => !idSet.has(m.id)),
+    }));
+    setSelection(null);
+    if (mechs.length === 1) {
+      showToast(`ギミック「${mechs[0].label || mechs[0].type}」を削除しました`);
+    } else {
+      showToast(`${mechs.length}個のギミックを削除しました`);
+    }
   }, [plan.mechanics, selection, showToast, updatePlan]);
 
   const handlePasteMechanic = useCallback(() => {
-    if (!clipboardMechanic) return;
-    const src = clipboardMechanic;
-    const pasted: MechanicEvent = JSON.parse(JSON.stringify(src));
-    pasted.id = `${src.type}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
-
-    const inSameTimeWindow = currentTime >= src.startTime && currentTime <= src.endTime;
+    if (clipboardMechanics.length === 0) return;
+    const minStart = Math.min(...clipboardMechanics.map((m) => m.startTime));
+    const maxEnd = Math.max(...clipboardMechanics.map((m) => m.endTime));
+    const inSameTimeWindow = currentTime >= minStart && currentTime <= maxEnd;
     const limit = plan.arena.radius + 4;
     const clampCoord = (v: number) =>
       Math.max(-limit, Math.min(limit, Math.round(v * 10) / 10));
 
+    let offset = 0;
+    let timeDelta = 0;
     if (inSameTimeWindow) {
       pasteCountRef.current += 1;
-      const offset = pasteCountRef.current * 2;
-      if (pasted.type === 'tower') {
-        pasted.x = clampCoord(pasted.x + offset);
-        pasted.y = clampCoord(pasted.y + offset);
-      } else if (
-        pasted.type === 'aoe_circle' ||
-        pasted.type === 'aoe_donut' ||
-        pasted.type === 'aoe_cross' ||
-        pasted.type === 'stack'
-      ) {
-        if (!pasted.targetActorId) {
-          pasted.x = clampCoord((pasted.x ?? 0) + offset);
-          pasted.y = clampCoord((pasted.y ?? 0) + offset);
-        }
-      } else if (
-        pasted.type === 'aoe_cone' ||
-        pasted.type === 'aoe_line' ||
-        pasted.type === 'knockback'
-      ) {
-        if (!pasted.sourceActorId) {
-          pasted.x = clampCoord((pasted.x ?? 0) + offset);
-          pasted.y = clampCoord((pasted.y ?? 0) + offset);
-        }
-      } else if (pasted.type === 'tether') {
-        if (!pasted.fromActorId) {
-          pasted.fromX = clampCoord((pasted.fromX ?? 0) + offset);
-          pasted.fromY = clampCoord((pasted.fromY ?? 0) + offset);
-        }
-        if (!pasted.toActorId) {
-          pasted.toX = clampCoord((pasted.toX ?? 0) + offset);
-          pasted.toY = clampCoord((pasted.toY ?? 0) + offset);
-        }
-      }
+      offset = pasteCountRef.current * 2;
     } else {
-      const newStart = Math.round(currentTime * 10) / 10;
-      const delta = newStart - src.startTime;
-      pasted.startTime = newStart;
-      pasted.endTime = Math.round((src.endTime + delta) * 10) / 10;
-      if (src.resolveTime !== undefined) {
-        pasted.resolveTime = Math.round((src.resolveTime + delta) * 10) / 10;
-      }
+      const newBaseStart = Math.round(currentTime * 10) / 10;
+      timeDelta = newBaseStart - minStart;
     }
+
+    const nowBase = Date.now().toString(36);
+    const pastedList: MechanicEvent[] = clipboardMechanics.map((src, idx) => {
+      const pasted: MechanicEvent = JSON.parse(JSON.stringify(src));
+      pasted.id = `${src.type}-${nowBase}-${idx}-${Math.random().toString(36).slice(2, 5)}`;
+
+      if (inSameTimeWindow) {
+        if (pasted.type === 'tower') {
+          pasted.x = clampCoord(pasted.x + offset);
+          pasted.y = clampCoord(pasted.y + offset);
+        } else if (
+          pasted.type === 'aoe_circle' ||
+          pasted.type === 'aoe_donut' ||
+          pasted.type === 'aoe_cross' ||
+          pasted.type === 'stack'
+        ) {
+          if (!pasted.targetActorId) {
+            pasted.x = clampCoord((pasted.x ?? 0) + offset);
+            pasted.y = clampCoord((pasted.y ?? 0) + offset);
+          }
+        } else if (
+          pasted.type === 'aoe_cone' ||
+          pasted.type === 'aoe_line' ||
+          pasted.type === 'knockback'
+        ) {
+          if (!pasted.sourceActorId) {
+            pasted.x = clampCoord((pasted.x ?? 0) + offset);
+            pasted.y = clampCoord((pasted.y ?? 0) + offset);
+          }
+        } else if (pasted.type === 'tether') {
+          if (!pasted.fromActorId) {
+            pasted.fromX = clampCoord((pasted.fromX ?? 0) + offset);
+            pasted.fromY = clampCoord((pasted.fromY ?? 0) + offset);
+          }
+          if (!pasted.toActorId) {
+            pasted.toX = clampCoord((pasted.toX ?? 0) + offset);
+            pasted.toY = clampCoord((pasted.toY ?? 0) + offset);
+          }
+        }
+      } else {
+        pasted.startTime = Math.round((src.startTime + timeDelta) * 10) / 10;
+        pasted.endTime = Math.round((src.endTime + timeDelta) * 10) / 10;
+        if (src.resolveTime !== undefined) {
+          pasted.resolveTime = Math.round((src.resolveTime + timeDelta) * 10) / 10;
+        }
+      }
+      return pasted;
+    });
 
     updatePlan((prev) => ({
       ...prev,
-      mechanics: [...prev.mechanics, pasted],
+      mechanics: [...prev.mechanics, ...pastedList],
     }));
-    setSelection({ kind: 'mechanic', id: pasted.id });
-    showToast(`ギミック「${pasted.label || pasted.type}」を貼り付けました`);
-  }, [clipboardMechanic, currentTime, plan.arena.radius, showToast, updatePlan]);
+    setSelection({ kind: 'mechanic', ids: pastedList.map((m) => m.id) });
+    if (pastedList.length === 1) {
+      showToast(`ギミック「${pastedList[0].label || pastedList[0].type}」を貼り付けました`);
+    } else {
+      showToast(`${pastedList.length}個のギミックを貼り付けました`);
+    }
+  }, [clipboardMechanics, currentTime, plan.arena.radius, showToast, updatePlan]);
 
   // Persist edits automatically to localStorage
   useEffect(() => {
@@ -278,7 +331,7 @@ export function App() {
     return () => cancelAnimationFrame(rafId);
   }, [isPlaying, playbackRate, loop, plan.duration]);
 
-  // Keyboard shortcuts (Space, ArrowLeft/Right, Ctrl+Z/Y, Ctrl+C/X/V in edit mode)
+  // Keyboard shortcuts (Space, ArrowLeft/Right, Delete, Ctrl+Z/Y, Ctrl+C/X/V in edit mode)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -289,6 +342,14 @@ export function App() {
 
       const isMod = e.ctrlKey || e.metaKey;
       const key = e.key.toLowerCase();
+
+      if (mode === 'edit' && !isMod && !e.altKey && e.key === 'Delete') {
+        if (selection?.kind === 'mechanic' && selection.ids.length > 0) {
+          e.preventDefault();
+          handleDeleteSelectedMechanics();
+          return;
+        }
+      }
 
       if (isMod && mode === 'edit') {
         if (key === 'z' && !e.shiftKey) {
@@ -301,17 +362,27 @@ export function App() {
           handleRedo();
           return;
         }
-        if (key === 'c' && selection?.kind === 'mechanic' && !window.getSelection()?.toString()) {
+        if (
+          key === 'c' &&
+          selection?.kind === 'mechanic' &&
+          selection.ids.length > 0 &&
+          !window.getSelection()?.toString()
+        ) {
           e.preventDefault();
           handleCopyMechanic();
           return;
         }
-        if (key === 'x' && selection?.kind === 'mechanic' && !window.getSelection()?.toString()) {
+        if (
+          key === 'x' &&
+          selection?.kind === 'mechanic' &&
+          selection.ids.length > 0 &&
+          !window.getSelection()?.toString()
+        ) {
           e.preventDefault();
           handleCutMechanic();
           return;
         }
-        if (key === 'v' && clipboardMechanic) {
+        if (key === 'v' && clipboardMechanics.length > 0) {
           e.preventDefault();
           handlePasteMechanic();
           return;
@@ -337,12 +408,13 @@ export function App() {
     plan.duration,
     mode,
     selection,
-    clipboardMechanic,
+    clipboardMechanics.length,
     handleUndo,
     handleRedo,
     handleCopyMechanic,
     handleCutMechanic,
     handlePasteMechanic,
+    handleDeleteSelectedMechanics,
   ]);
 
   const frame = useMemo(() => evaluateFrame(plan, currentTime), [plan, currentTime]);
@@ -416,6 +488,20 @@ export function App() {
     }));
   };
 
+  const handleUpdateMechanics = (
+    updates: Array<{ id: string; patch: Partial<MechanicEvent> }>
+  ) => {
+    if (updates.length === 0) return;
+    const patchMap = new Map(updates.map((u) => [u.id, u.patch]));
+    updatePlanContinuous((prev) => ({
+      ...prev,
+      mechanics: prev.mechanics.map((m) => {
+        const patch = patchMap.get(m.id);
+        return patch ? ({ ...m, ...patch } as MechanicEvent) : m;
+      }),
+    }));
+  };
+
   const handleAddStepAtCurrentTime = () => {
     const t = Math.round(currentTime * 10) / 10;
     const actorsSnapshot: TimelineStep['actors'] = {};
@@ -478,6 +564,17 @@ export function App() {
     showToast('JSONファイルを書き出しました');
   };
 
+  const handleResetViewport = useCallback(() => {
+    setViewport(DEFAULT_VIEWPORT);
+  }, []);
+
+  const handleZoomStep = useCallback((factor: number) => {
+    setViewport((prev) => {
+      const nextZoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, prev.zoom * factor));
+      return { ...prev, zoom: nextZoom };
+    });
+  }, []);
+
   const handleImportFile = (file: File) => {
     const reader = new FileReader();
     reader.onload = () => {
@@ -491,6 +588,7 @@ export function App() {
       setCurrentTime(0);
       setIsPlaying(false);
       setSelection(null);
+      setViewport(DEFAULT_VIEWPORT);
       showToast(`「${res.plan.title}」を読み込みました`);
     };
     reader.readAsText(file);
@@ -506,6 +604,7 @@ export function App() {
     setIsPlaying(false);
     setFocusActorId(null);
     setSelection(null);
+    setViewport(DEFAULT_VIEWPORT);
     setMode('edit');
     showToast('すべて消去して新規作成しました');
   };
@@ -516,6 +615,7 @@ export function App() {
     setIsPlaying(false);
     setFocusActorId(null);
     setSelection(null);
+    setViewport(DEFAULT_VIEWPORT);
     showToast('サンプルギミックに戻しました');
   };
 
@@ -699,19 +799,9 @@ export function App() {
       <div className="flex min-h-0 flex-1 overflow-hidden">
         {/* Left: Arena Viewport + Timeline */}
         <div className="flex min-w-0 flex-1 flex-col">
-          <div className="relative flex min-h-0 flex-1 items-center justify-center bg-[radial-gradient(circle_at_center,_#172033_0%,_#020617_75%)] px-3 pt-14 pb-12">
-            {/* Boss Cast Bar Overlay */}
-            <CastBarOverlay frame={frame} />
-
-            {/* Edit mode badge */}
-            {mode === 'edit' && (
-              <div className="pointer-events-none absolute top-3 left-3 z-10 rounded-md border border-sky-400/40 bg-sky-950/85 px-2.5 py-1 text-[11px] font-semibold text-sky-200 backdrop-blur-sm">
-                編集モード: キャラやギミックをクリック選択し、ハンドルをドラッグしてサイズ・角度を変更可能
-              </div>
-            )}
-
+          <div className="relative min-h-0 flex-1 overflow-hidden bg-[radial-gradient(circle_at_center,_#172033_0%,_#020617_75%)]">
             {/* Main 2D SVG Arena */}
-            <div className="aspect-square h-full max-h-full w-auto max-w-full">
+            <div className="h-full w-full">
               <ArenaCanvas
                 plan={plan}
                 frame={frame}
@@ -720,6 +810,8 @@ export function App() {
                 showJobNames={showJobNames}
                 showTrajectories={showTrajectories}
                 selection={selection}
+                viewport={viewport}
+                onViewportChange={setViewport}
                 onSelect={(target) => {
                   if (mode === 'view' && target?.kind === 'actor') {
                     const def = plan.actors.find((a) => a.id === target.id);
@@ -734,8 +826,70 @@ export function App() {
                 onRotateActor={handleRotateActor}
                 onMoveMarker={handleMoveMarker}
                 onUpdateMechanic={handleUpdateMechanic}
+                onUpdateMechanics={handleUpdateMechanics}
                 onDragEnd={handleDragEnd}
               />
+            </div>
+
+            {/* Boss Cast Bar Overlay */}
+            <CastBarOverlay frame={frame} />
+
+            {/* Edit mode badge */}
+            {mode === 'edit' && (
+              <div className="pointer-events-none absolute top-3 left-3 z-10 rounded-md border border-sky-400/40 bg-sky-950/85 px-2.5 py-1 text-[11px] font-semibold text-sky-200 backdrop-blur-sm">
+                編集モード: クリック選択（Ctrl+クリックでギミック複数選択 / Deleteで削除 / ドラッグで移動）
+              </div>
+            )}
+
+            {/* Zoom & Pan Controls Overlay */}
+            <div
+              className="absolute top-3 right-3 z-10 flex items-center gap-0.5 rounded-lg border border-slate-700/80 bg-slate-950/85 p-1 shadow-lg backdrop-blur-sm"
+              title="ホイールで拡大縮小 / ドラッグ（背景・中ボタン・右ボタン）で画面移動"
+            >
+              <button
+                type="button"
+                onClick={() => handleZoomStep(1 / 1.25)}
+                disabled={viewport.zoom <= MIN_ZOOM + 0.001}
+                title="縮小 (ホイール下)"
+                className="flex h-6 w-6 items-center justify-center rounded text-slate-300 transition hover:bg-slate-800 hover:text-white disabled:cursor-not-allowed disabled:opacity-35"
+              >
+                <ZoomOut className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={handleResetViewport}
+                title="クリックで表示位置と倍率を100%にリセット"
+                className={`min-w-[3.2rem] rounded px-1.5 py-0.5 font-mono text-[11px] font-bold transition ${
+                  Math.abs(viewport.zoom - 1) > 0.01 ||
+                  Math.abs(viewport.panX) > 0.05 ||
+                  Math.abs(viewport.panY) > 0.05
+                    ? 'text-amber-300 hover:bg-slate-800'
+                    : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                }`}
+              >
+                {Math.round(viewport.zoom * 100)}%
+              </button>
+              <button
+                type="button"
+                onClick={() => handleZoomStep(1.25)}
+                disabled={viewport.zoom >= MAX_ZOOM - 0.001}
+                title="拡大 (ホイール上)"
+                className="flex h-6 w-6 items-center justify-center rounded text-slate-300 transition hover:bg-slate-800 hover:text-white disabled:cursor-not-allowed disabled:opacity-35"
+              >
+                <ZoomIn className="h-3.5 w-3.5" />
+              </button>
+              {(Math.abs(viewport.zoom - 1) > 0.01 ||
+                Math.abs(viewport.panX) > 0.05 ||
+                Math.abs(viewport.panY) > 0.05) && (
+                <button
+                  type="button"
+                  onClick={handleResetViewport}
+                  title="表示位置と倍率をリセット"
+                  className="ml-0.5 flex h-6 w-6 items-center justify-center rounded border-l border-slate-800 pl-0.5 text-amber-300 transition hover:bg-slate-800 hover:text-amber-200"
+                >
+                  <Maximize2 className="h-3.5 w-3.5" />
+                </button>
+              )}
             </div>
 
             {/* Bottom step subtitle overlay inside canvas for quick reading */}
@@ -810,7 +964,8 @@ export function App() {
             onCopyMechanic={handleCopyMechanic}
             onCutMechanic={handleCutMechanic}
             onPasteMechanic={handlePasteMechanic}
-            canPasteMechanic={Boolean(clipboardMechanic)}
+            onDeleteSelectedMechanics={handleDeleteSelectedMechanics}
+            canPasteMechanic={clipboardMechanics.length > 0}
           />
         )}
       </div>

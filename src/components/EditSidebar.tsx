@@ -19,11 +19,13 @@ import { validateStrategyJson } from '../engine/validation';
 import {
   ArenaPattern,
   EasingType,
+  FieldMarker,
   MechanicEvent,
   MechanicType,
   StrategyPlan,
   TimelineStep,
 } from '../types/strategy';
+import { polarToCartesian } from '../utils/svgGeometry';
 import { SelectionTarget } from './ArenaCanvas';
 
 type EditTab = 'step' | 'mechanics' | 'arena' | 'json';
@@ -41,8 +43,28 @@ interface EditSidebarProps {
   onCopyMechanic: () => void;
   onCutMechanic: () => void;
   onPasteMechanic: () => void;
+  onDeleteSelectedMechanics: () => void;
   canPasteMechanic: boolean;
 }
+
+const FIELD_MARKER_PRESETS: Array<{
+  id: string;
+  label: string;
+  shape: 'circle' | 'square';
+  color: string;
+  angleDeg: number; // Clockwise from North: A(0), 1(45), B(90), 2(135), C(180), 3(225), D(270), 4(315)
+}> = [
+  { id: 'm-A', label: 'A', shape: 'circle', color: '#ef4444', angleDeg: 0 },
+  { id: 'm-B', label: 'B', shape: 'circle', color: '#eab308', angleDeg: 90 },
+  { id: 'm-C', label: 'C', shape: 'circle', color: '#3b82f6', angleDeg: 180 },
+  { id: 'm-D', label: 'D', shape: 'circle', color: '#a855f7', angleDeg: 270 },
+  { id: 'm-1', label: '1', shape: 'square', color: '#ef4444', angleDeg: 45 },
+  { id: 'm-2', label: '2', shape: 'square', color: '#eab308', angleDeg: 135 },
+  { id: 'm-3', label: '3', shape: 'square', color: '#3b82f6', angleDeg: 225 },
+  { id: 'm-4', label: '4', shape: 'square', color: '#a855f7', angleDeg: 315 },
+];
+
+const CLOCKWISE_MARKER_ORDER = ['A', '1', 'B', '2', 'C', '3', 'D', '4'] as const;
 
 const MECHANIC_PRESETS: Array<{ type: MechanicType; label: string }> = [
   { type: 'aoe_circle', label: '円形AoE' },
@@ -216,6 +238,7 @@ export const EditSidebar: React.FC<EditSidebarProps> = ({
   onCopyMechanic,
   onCutMechanic,
   onPasteMechanic,
+  onDeleteSelectedMechanics,
   canPasteMechanic,
 }) => {
   const [tab, setTab] = useState<EditTab>('step');
@@ -239,10 +262,12 @@ export const EditSidebar: React.FC<EditSidebarProps> = ({
   }, [selection]);
 
   const sortedSteps = getSortedSteps(plan.steps);
-  const selectedMechanic =
-    selection?.kind === 'mechanic'
-      ? plan.mechanics.find((m) => m.id === selection.id) ?? null
-      : null;
+  const selectedMechanicIds = selection?.kind === 'mechanic' ? selection.ids : [];
+  const selectedMechanics =
+    selectedMechanicIds.length > 0
+      ? plan.mechanics.filter((m) => selectedMechanicIds.includes(m.id))
+      : [];
+  const selectedMechanic = selectedMechanics.length === 1 ? selectedMechanics[0] : null;
   const selectedActorDef =
     selection?.kind === 'actor'
       ? plan.actors.find((a) => a.id === selection.id) ?? null
@@ -269,8 +294,9 @@ export const EditSidebar: React.FC<EditSidebarProps> = ({
       ...plan,
       mechanics: plan.mechanics.filter((m) => m.id !== mechId),
     });
-    if (selection?.kind === 'mechanic' && selection.id === mechId) {
-      onSelect(null);
+    if (selection?.kind === 'mechanic' && selection.ids.includes(mechId)) {
+      const remaining = selection.ids.filter((id) => id !== mechId);
+      onSelect(remaining.length > 0 ? { kind: 'mechanic', ids: remaining } : null);
     }
   };
 
@@ -573,7 +599,7 @@ export const EditSidebar: React.FC<EditSidebarProps> = ({
                     onClick={() => {
                       const created = createDefaultMechanic(p.type, currentTime);
                       onUpdatePlan({ ...plan, mechanics: [...plan.mechanics, created] });
-                      onSelect({ kind: 'mechanic', id: created.id });
+                      onSelect({ kind: 'mechanic', ids: [created.id] });
                     }}
                     className="flex items-center justify-center gap-1 rounded border border-slate-700 bg-slate-800/80 px-1.5 py-1.5 text-[11px] font-medium text-slate-200 transition hover:border-amber-400/50 hover:bg-slate-700 hover:text-amber-200"
                   >
@@ -583,6 +609,53 @@ export const EditSidebar: React.FC<EditSidebarProps> = ({
                 ))}
               </div>
             </div>
+
+            {/* Multi-selected mechanics summary */}
+            {selectedMechanics.length > 1 && (
+              <div className="space-y-2.5 rounded-lg border border-sky-500/40 bg-slate-950/80 p-3">
+                <div className="flex items-center justify-between gap-1">
+                  <span className="truncate font-bold text-sky-300">
+                    複数選択中: {selectedMechanics.length}個のギミック
+                  </span>
+                  <div className="flex shrink-0 items-center gap-0.5">
+                    <button
+                      onClick={onCopyMechanic}
+                      className="rounded p-1 text-slate-300 hover:bg-slate-800 hover:text-white"
+                      title="まとめてコピー (Ctrl+C)"
+                    >
+                      <Copy className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      onClick={onCutMechanic}
+                      className="rounded p-1 text-slate-300 hover:bg-slate-800 hover:text-amber-300"
+                      title="まとめて切り取り (Ctrl+X)"
+                    >
+                      <Scissors className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      onClick={onDeleteSelectedMechanics}
+                      className="rounded p-1 text-rose-400 hover:bg-rose-500/20"
+                      title="まとめて削除 (Delete)"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+                <div className="rounded border border-sky-500/25 bg-sky-500/10 px-2 py-1 text-[10px] text-sky-200">
+                  キャンバス上で選択中のギミックをドラッグするとまとめて移動できます。Ctrl+クリックで選択の追加・解除ができます。
+                </div>
+                <div className="flex flex-wrap gap-1">
+                  {selectedMechanics.map((m) => (
+                    <span
+                      key={m.id}
+                      className="rounded border border-sky-500/30 bg-sky-500/15 px-1.5 py-0.5 text-[10px] text-sky-100"
+                    >
+                      {m.type === 'cast' ? `詠唱: ${m.castName}` : m.label || m.type}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {/* Selected mechanic inspector */}
             {selectedMechanic && (
@@ -609,7 +682,7 @@ export const EditSidebar: React.FC<EditSidebarProps> = ({
                     <button
                       onClick={() => deleteMechanic(selectedMechanic.id)}
                       className="rounded p-1 text-rose-400 hover:bg-rose-500/20"
-                      title="削除"
+                      title="削除 (Delete)"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>
@@ -1008,12 +1081,25 @@ export const EditSidebar: React.FC<EditSidebarProps> = ({
               </div>
               <div className="space-y-1">
                 {plan.mechanics.map((m) => {
-                  const isSel = selection?.kind === 'mechanic' && selection.id === m.id;
+                  const isSel = selection?.kind === 'mechanic' && selection.ids.includes(m.id);
                   return (
                     <div
                       key={m.id}
-                      onClick={() => {
-                        onSelect({ kind: 'mechanic', id: m.id });
+                      onClick={(e) => {
+                        if (e.ctrlKey || e.metaKey) {
+                          const currentIds =
+                            selection?.kind === 'mechanic' ? selection.ids : [];
+                          if (currentIds.includes(m.id)) {
+                            const nextIds = currentIds.filter((id) => id !== m.id);
+                            onSelect(
+                              nextIds.length > 0 ? { kind: 'mechanic', ids: nextIds } : null
+                            );
+                          } else {
+                            onSelect({ kind: 'mechanic', ids: [...currentIds, m.id] });
+                          }
+                          return;
+                        }
+                        onSelect({ kind: 'mechanic', ids: [m.id] });
                         onSeek(m.startTime + 0.1);
                       }}
                       className={`flex cursor-pointer items-center justify-between rounded border px-2 py-1.5 transition ${
@@ -1197,34 +1283,184 @@ export const EditSidebar: React.FC<EditSidebarProps> = ({
               </div>
             </div>
 
-            <div className="space-y-2 rounded-lg border border-slate-800 bg-slate-950/60 p-3">
-              <div className="font-bold text-amber-300">フィールドマーカー (ドラッグ移動可)</div>
-              <div className="grid grid-cols-4 gap-1.5">
-                {plan.arena.markers.map((mk) => (
-                  <div
-                    key={mk.id}
-                    className="flex items-center justify-between rounded border border-slate-800 bg-slate-900 px-2 py-1"
-                  >
-                    <span className="font-bold" style={{ color: mk.color }}>
-                      {mk.label}
-                    </span>
-                    <button
-                      onClick={() =>
-                        onUpdatePlan({
-                          ...plan,
-                          arena: {
-                            ...plan.arena,
-                            markers: plan.arena.markers.filter((m) => m.id !== mk.id),
-                          },
-                        })
-                      }
-                      className="text-slate-500 hover:text-rose-400"
-                    >
-                      <Trash2 className="h-3 w-3" />
-                    </button>
-                  </div>
-                ))}
+            <div className="space-y-2.5 rounded-lg border border-slate-800 bg-slate-950/60 p-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-bold text-amber-300">フィールドマーカー (ドラッグ移動可)</span>
               </div>
+
+              <div className="flex items-center gap-1.5">
+                <button
+                  onClick={() => {
+                    const dist = Math.round(plan.arena.radius * 0.75 * 10) / 10;
+                    const standardLabels = new Set<string>(CLOCKWISE_MARKER_ORDER);
+                    const customMarkers = plan.arena.markers.filter(
+                      (m) => !standardLabels.has(m.label)
+                    );
+                    const placedMarkers: FieldMarker[] = CLOCKWISE_MARKER_ORDER.map((label, idx) => {
+                      const preset = FIELD_MARKER_PRESETS.find((p) => p.label === label)!;
+                      const pt = polarToCartesian(0, 0, dist, idx * 45);
+                      return {
+                        id: preset.id,
+                        label: preset.label,
+                        x: Math.round(pt.x * 10) / 10,
+                        y: Math.round(pt.y * 10) / 10,
+                        shape: preset.shape,
+                        color: preset.color,
+                      };
+                    });
+                    onUpdatePlan({
+                      ...plan,
+                      arena: {
+                        ...plan.arena,
+                        markers: [...placedMarkers, ...customMarkers],
+                      },
+                    });
+                  }}
+                  title="北から時計回りに45°間隔で A→1→B→2→C→3→D→4 を一括設置"
+                  className="flex flex-1 items-center justify-center gap-1 rounded border border-amber-500/40 bg-amber-500/15 px-2 py-1.5 text-[11px] font-semibold text-amber-200 transition hover:bg-amber-500/25"
+                >
+                  <Plus className="h-3 w-3 shrink-0" />
+                  一括設置 (北から時計回り A1B2C3D4)
+                </button>
+                {plan.arena.markers.length > 0 && (
+                  <button
+                    onClick={() => {
+                      onUpdatePlan({
+                        ...plan,
+                        arena: {
+                          ...plan.arena,
+                          markers: [],
+                        },
+                      });
+                      if (selection?.kind === 'marker') {
+                        onSelect(null);
+                      }
+                    }}
+                    title="すべてのフィールドマーカーを削除"
+                    className="shrink-0 rounded border border-rose-500/40 bg-rose-500/10 px-2 py-1.5 text-[11px] text-rose-300 transition hover:bg-rose-500/20"
+                  >
+                    全削除
+                  </button>
+                )}
+              </div>
+
+              <div>
+                <div className="mb-1 text-[10px] text-slate-400">
+                  個別設置（クリックで設置 / 設置済みはゴミ箱で削除）
+                </div>
+                <div className="grid grid-cols-4 gap-1.5">
+                  {FIELD_MARKER_PRESETS.map((preset) => {
+                    const existing = plan.arena.markers.find((m) => m.label === preset.label);
+                    if (existing) {
+                      const isSel = selection?.kind === 'marker' && selection.id === existing.id;
+                      return (
+                        <div
+                          key={preset.label}
+                          onClick={() => onSelect({ kind: 'marker', id: existing.id })}
+                          className={`flex cursor-pointer items-center justify-between rounded border px-2 py-1 transition ${
+                            isSel
+                              ? 'border-sky-400 bg-sky-500/15'
+                              : 'border-slate-700 bg-slate-900 hover:border-slate-600'
+                          }`}
+                        >
+                          <span className="font-bold" style={{ color: existing.color }}>
+                            {existing.label}
+                          </span>
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onUpdatePlan({
+                                ...plan,
+                                arena: {
+                                  ...plan.arena,
+                                  markers: plan.arena.markers.filter((m) => m.id !== existing.id),
+                                },
+                              });
+                              if (selection?.kind === 'marker' && selection.id === existing.id) {
+                                onSelect(null);
+                              }
+                            }}
+                            title={`${existing.label}マーカーを削除`}
+                            className="text-slate-500 hover:text-rose-400"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </button>
+                        </div>
+                      );
+                    }
+                    return (
+                      <button
+                        key={preset.label}
+                        onClick={() => {
+                          const dist = Math.round(plan.arena.radius * 0.75 * 10) / 10;
+                          const pt = polarToCartesian(0, 0, dist, preset.angleDeg);
+                          const created: FieldMarker = {
+                            id: preset.id,
+                            label: preset.label,
+                            x: Math.round(pt.x * 10) / 10,
+                            y: Math.round(pt.y * 10) / 10,
+                            shape: preset.shape,
+                            color: preset.color,
+                          };
+                          onUpdatePlan({
+                            ...plan,
+                            arena: {
+                              ...plan.arena,
+                              markers: [...plan.arena.markers, created],
+                            },
+                          });
+                          onSelect({ kind: 'marker', id: created.id });
+                        }}
+                        title={`${preset.label}マーカーを設置`}
+                        className="flex items-center justify-center gap-1 rounded border border-dashed border-slate-700 bg-slate-900/40 px-2 py-1 text-slate-300 transition hover:border-amber-400/50 hover:bg-slate-800"
+                      >
+                        <Plus className="h-3 w-3 text-slate-400" />
+                        <span className="font-bold" style={{ color: preset.color }}>
+                          {preset.label}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {plan.arena.markers.some(
+                (m) => !FIELD_MARKER_PRESETS.some((p) => p.label === m.label)
+              ) && (
+                <div className="grid grid-cols-4 gap-1.5 border-t border-slate-800 pt-2">
+                  {plan.arena.markers
+                    .filter((m) => !FIELD_MARKER_PRESETS.some((p) => p.label === m.label))
+                    .map((mk) => (
+                      <div
+                        key={mk.id}
+                        onClick={() => onSelect({ kind: 'marker', id: mk.id })}
+                        className="flex cursor-pointer items-center justify-between rounded border border-slate-800 bg-slate-900 px-2 py-1"
+                      >
+                        <span className="font-bold" style={{ color: mk.color }}>
+                          {mk.label}
+                        </span>
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onUpdatePlan({
+                              ...plan,
+                              arena: {
+                                ...plan.arena,
+                                markers: plan.arena.markers.filter((m) => m.id !== mk.id),
+                              },
+                            });
+                            if (selection?.kind === 'marker' && selection.id === mk.id) {
+                              onSelect(null);
+                            }
+                          }}
+                          className="text-slate-500 hover:text-rose-400"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
+                      </div>
+                    ))}
+                </div>
+              )}
             </div>
           </div>
         )}
