@@ -211,6 +211,47 @@ export function App() {
     }
   }, [plan.mechanics, selection, showToast, updatePlan]);
 
+  const handleDeleteSelectedMarker = useCallback(() => {
+    if (selection?.kind !== 'marker') return;
+    const marker = plan.arena.markers.find((m) => m.id === selection.id);
+    if (!marker) return;
+    updatePlan((prev) => ({
+      ...prev,
+      arena: {
+        ...prev.arena,
+        markers: prev.arena.markers.filter((m) => m.id !== marker.id),
+      },
+    }));
+    setSelection(null);
+    showToast(`マーカー「${marker.label}」を削除しました`);
+  }, [plan.arena.markers, selection, showToast, updatePlan]);
+
+  const handleDeleteSelectedActor = useCallback(() => {
+    if (selection?.kind !== 'actor') return;
+    const actor = plan.actors.find((a) => a.id === selection.id);
+    if (!actor) return;
+    updatePlan((prev) => ({
+      ...prev,
+      actors: prev.actors.filter((a) => a.id !== actor.id),
+      steps: prev.steps.map((s) => {
+        const nextActors = { ...s.actors };
+        delete nextActors[actor.id];
+        let nextRoleNotes = s.roleNotes;
+        if (s.roleNotes && actor.id in s.roleNotes) {
+          nextRoleNotes = { ...s.roleNotes };
+          delete nextRoleNotes[actor.id];
+        }
+        return {
+          ...s,
+          actors: nextActors,
+          roleNotes: nextRoleNotes,
+        };
+      }),
+    }));
+    setSelection(null);
+    showToast(`キャラクター「${actor.name}」を削除しました`);
+  }, [plan.actors, selection, showToast, updatePlan]);
+
   const handlePasteMechanic = useCallback(() => {
     if (clipboardMechanics.length === 0) return;
     const minStart = Math.min(...clipboardMechanics.map((m) => m.startTime));
@@ -290,6 +331,13 @@ export function App() {
     }
   }, [clipboardMechanics, currentTime, plan.arena.radius, showToast, updatePlan]);
 
+  // Clear focusActorId if that actor was deleted
+  useEffect(() => {
+    if (focusActorId && !plan.actors.some((a) => a.id === focusActorId)) {
+      setFocusActorId(null);
+    }
+  }, [focusActorId, plan.actors]);
+
   // Persist edits automatically to localStorage
   useEffect(() => {
     try {
@@ -347,6 +395,16 @@ export function App() {
         if (selection?.kind === 'mechanic' && selection.ids.length > 0) {
           e.preventDefault();
           handleDeleteSelectedMechanics();
+          return;
+        }
+        if (selection?.kind === 'marker') {
+          e.preventDefault();
+          handleDeleteSelectedMarker();
+          return;
+        }
+        if (selection?.kind === 'actor') {
+          e.preventDefault();
+          handleDeleteSelectedActor();
           return;
         }
       }
@@ -415,6 +473,8 @@ export function App() {
     handleCutMechanic,
     handlePasteMechanic,
     handleDeleteSelectedMechanics,
+    handleDeleteSelectedMarker,
+    handleDeleteSelectedActor,
   ]);
 
   const frame = useMemo(() => evaluateFrame(plan, currentTime), [plan, currentTime]);

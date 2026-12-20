@@ -4,6 +4,7 @@ import {
   ClipboardPaste,
   Code2,
   Copy,
+  Crown,
   Download,
   Image,
   Layers,
@@ -13,13 +14,17 @@ import {
   Sparkles,
   Trash2,
   Upload,
+  Users,
 } from 'lucide-react';
 import { getSortedSteps } from '../engine/interpolate';
 import { validateStrategyJson } from '../engine/validation';
 import {
+  ActorDefinition,
+  ActorRole,
   ArenaPattern,
   EasingType,
   FieldMarker,
+  getActorColor,
   MechanicEvent,
   MechanicType,
   StrategyPlan,
@@ -28,7 +33,7 @@ import {
 import { polarToCartesian } from '../utils/svgGeometry';
 import { SelectionTarget } from './ArenaCanvas';
 
-type EditTab = 'step' | 'mechanics' | 'arena' | 'json';
+type EditTab = 'step' | 'actors' | 'mechanics' | 'arena' | 'json';
 
 interface EditSidebarProps {
   plan: StrategyPlan;
@@ -65,6 +70,61 @@ const FIELD_MARKER_PRESETS: Array<{
 ];
 
 const CLOCKWISE_MARKER_ORDER = ['A', '1', 'B', '2', 'C', '3', 'D', '4'] as const;
+const CLOCKWISE_PLAYER_ORDER = ['MT', 'D4', 'H2', 'D2', 'ST', 'D1', 'H1', 'D3'] as const;
+const BOSS_COLOR_PALETTE = ['#c084fc', '#f43f5e', '#f59e0b', '#38bdf8', '#10b981', '#ec4899'] as const;
+
+function createNewPlayerActor(existingActors: ActorDefinition[], role: ActorRole): ActorDefinition {
+  const existingIds = new Set(existingActors.map((a) => a.id));
+  let id = '';
+
+  if (role === 'tank') {
+    if (!existingIds.has('MT')) id = 'MT';
+    else if (!existingIds.has('ST')) id = 'ST';
+    else {
+      let n = 3;
+      while (existingIds.has(`T${n}`)) n += 1;
+      id = `T${n}`;
+    }
+  } else if (role === 'healer') {
+    let n = 1;
+    while (existingIds.has(`H${n}`)) n += 1;
+    id = `H${n}`;
+  } else {
+    let n = 1;
+    while (existingIds.has(`D${n}`)) n += 1;
+    id = `D${n}`;
+  }
+
+  const defaultJob = role === 'tank' ? 'PLD' : role === 'healer' ? 'WHM' : 'SAM';
+  return {
+    id,
+    name: id,
+    kind: 'player',
+    role,
+    job: defaultJob,
+    radius: 1.05,
+  };
+}
+
+function createNewBossActor(existingActors: ActorDefinition[]): ActorDefinition {
+  const existingIds = new Set(existingActors.map((a) => a.id));
+  const bossCount = existingActors.filter((a) => a.kind === 'boss').length;
+  let id = 'BOSS';
+  let name = 'ボス';
+  if (existingIds.has(id)) {
+    let n = 2;
+    while (existingIds.has(`BOSS${n}`)) n += 1;
+    id = `BOSS${n}`;
+    name = `ボス${n}`;
+  }
+  return {
+    id,
+    name,
+    kind: 'boss',
+    color: BOSS_COLOR_PALETTE[bossCount % BOSS_COLOR_PALETTE.length],
+    radius: 4.0,
+  };
+}
 
 const MECHANIC_PRESETS: Array<{ type: MechanicType; label: string }> = [
   { type: 'aoe_circle', label: '円形AoE' },
@@ -81,7 +141,12 @@ const MECHANIC_PRESETS: Array<{ type: MechanicType; label: string }> = [
   { type: 'head_marker', label: '頭上マーカー' },
 ];
 
-function createDefaultMechanic(type: MechanicType, currentTime: number): MechanicEvent {
+function createDefaultMechanic(
+  type: MechanicType,
+  currentTime: number,
+  selectedPlayerId?: string,
+  defaultBossId = 'BOSS'
+): MechanicEvent {
   const id = `${type}-${Date.now().toString(36)}`;
   const startTime = Math.round(currentTime * 10) / 10;
   const resolveTime = Math.round((startTime + 3) * 10) / 10;
@@ -95,7 +160,8 @@ function createDefaultMechanic(type: MechanicType, currentTime: number): Mechani
         id,
         type,
         label: 'ドーナツAoE',
-        targetActorId: 'BOSS',
+        x: 0,
+        y: 0,
         innerRadius: 6,
         outerRadius: 18,
         startTime,
@@ -107,7 +173,7 @@ function createDefaultMechanic(type: MechanicType, currentTime: number): Mechani
         id,
         type,
         label: '扇形AoE',
-        sourceActorId: 'BOSS',
+        sourceActorId: defaultBossId,
         useSourceFacing: true,
         angle: 0,
         spreadAngle: 90,
@@ -121,7 +187,7 @@ function createDefaultMechanic(type: MechanicType, currentTime: number): Mechani
         id,
         type,
         label: '直線AoE',
-        sourceActorId: 'BOSS',
+        sourceActorId: defaultBossId,
         angle: 0,
         width: 5,
         length: 22,
@@ -148,7 +214,7 @@ function createDefaultMechanic(type: MechanicType, currentTime: number): Mechani
         id,
         type,
         label: '頭割り',
-        targetActorId: 'H1',
+        targetActorId: selectedPlayerId ?? 'H1',
         radius: 5.5,
         startTime,
         resolveTime,
@@ -172,8 +238,8 @@ function createDefaultMechanic(type: MechanicType, currentTime: number): Mechani
         id,
         type,
         label: '線',
-        fromActorId: 'BOSS',
-        toActorId: 'MT',
+        fromActorId: defaultBossId,
+        toActorId: selectedPlayerId ?? 'MT',
         style: 'stretch',
         safeDistance: 13,
         startTime,
@@ -185,7 +251,7 @@ function createDefaultMechanic(type: MechanicType, currentTime: number): Mechani
         id,
         type,
         label: 'ノックバック',
-        sourceActorId: 'BOSS',
+        sourceActorId: defaultBossId,
         direction: 'radial',
         distance: 10,
         startTime,
@@ -196,7 +262,7 @@ function createDefaultMechanic(type: MechanicType, currentTime: number): Mechani
       return {
         id,
         type,
-        actorId: 'BOSS',
+        actorId: defaultBossId,
         castName: '新しい詠唱',
         startTime,
         endTime: resolveTime,
@@ -205,7 +271,7 @@ function createDefaultMechanic(type: MechanicType, currentTime: number): Mechani
       return {
         id,
         type,
-        actorId: 'MT',
+        actorId: selectedPlayerId ?? 'MT',
         name: 'デバフ',
         shortLabel: '炎',
         iconColor: '#f97316',
@@ -216,7 +282,7 @@ function createDefaultMechanic(type: MechanicType, currentTime: number): Mechani
       return {
         id,
         type,
-        actorId: 'D1',
+        actorId: selectedPlayerId ?? 'D1',
         markerText: '1',
         markerColor: '#38bdf8',
         startTime,
@@ -272,6 +338,80 @@ export const EditSidebar: React.FC<EditSidebarProps> = ({
     selection?.kind === 'actor'
       ? plan.actors.find((a) => a.id === selection.id) ?? null
       : null;
+  const selectedPlayerDef = selectedActorDef?.kind === 'player' ? selectedActorDef : null;
+  const defaultBossId = plan.actors.find((a) => a.kind === 'boss')?.id ?? 'BOSS';
+  const bossActors = plan.actors.filter((a) => a.kind === 'boss');
+  const playerActors = plan.actors.filter((a) => a.kind === 'player');
+
+  const handleAddActor = (actor: ActorDefinition) => {
+    const existingSameKindCount = plan.actors.filter((a) => a.kind === actor.kind).length;
+    let initX = 0;
+    let initY = 0;
+    if (actor.kind === 'boss') {
+      if (existingSameKindCount > 0) {
+        const ring = Math.floor((existingSameKindCount - 1) / 8) + 1;
+        const dist = Math.min(plan.arena.radius * 0.8, Math.min(plan.arena.radius * 0.35, 7) * ring);
+        const pt = polarToCartesian(0, 0, dist, ((existingSameKindCount - 1) * 45) % 360);
+        initX = Math.round(pt.x * 10) / 10;
+        initY = Math.round(pt.y * 10) / 10;
+      }
+    } else {
+      const ring = Math.floor(existingSameKindCount / 8) + 1;
+      const dist = Math.min(plan.arena.radius * 0.85, Math.min(plan.arena.radius * 0.35, 7) + (ring - 1) * 3);
+      const pt = polarToCartesian(0, 0, dist, (existingSameKindCount * 45) % 360);
+      initX = Math.round(pt.x * 10) / 10;
+      initY = Math.round(pt.y * 10) / 10;
+    }
+
+    const initialPose =
+      actor.kind === 'boss'
+        ? { x: initX, y: initY, facing: 0 }
+        : { x: initX, y: initY };
+
+    onUpdatePlan({
+      ...plan,
+      actors: [...plan.actors, actor],
+      steps: plan.steps.map((s) => ({
+        ...s,
+        actors: {
+          ...s.actors,
+          [actor.id]: { ...initialPose },
+        },
+      })),
+    });
+    onSelect({ kind: 'actor', id: actor.id });
+  };
+
+  const handleUpdateActor = (actorId: string, patch: Partial<ActorDefinition>) => {
+    onUpdatePlan({
+      ...plan,
+      actors: plan.actors.map((a) => (a.id === actorId ? { ...a, ...patch } : a)),
+    });
+  };
+
+  const handleDeleteActor = (actorId: string) => {
+    onUpdatePlan({
+      ...plan,
+      actors: plan.actors.filter((a) => a.id !== actorId),
+      steps: plan.steps.map((s) => {
+        const nextActors = { ...s.actors };
+        delete nextActors[actorId];
+        let nextRoleNotes = s.roleNotes;
+        if (s.roleNotes && actorId in s.roleNotes) {
+          nextRoleNotes = { ...s.roleNotes };
+          delete nextRoleNotes[actorId];
+        }
+        return {
+          ...s,
+          actors: nextActors,
+          roleNotes: nextRoleNotes,
+        };
+      }),
+    });
+    if (selection?.kind === 'actor' && selection.id === actorId) {
+      onSelect(null);
+    }
+  };
 
   const updateStep = (stepId: string, updater: (s: TimelineStep) => TimelineStep) => {
     onUpdatePlan({
@@ -340,10 +480,11 @@ export const EditSidebar: React.FC<EditSidebarProps> = ({
   return (
     <aside className="flex h-full w-80 shrink-0 flex-col border-l border-slate-800 bg-slate-900/90 xl:w-96">
       {/* Tabs */}
-      <div className="grid grid-cols-4 border-b border-slate-800 bg-slate-950/70 p-1">
+      <div className="grid grid-cols-5 border-b border-slate-800 bg-slate-950/70 p-1">
         {(
           [
             { id: 'step', label: 'ステップ', icon: Layers },
+            { id: 'actors', label: 'キャラ', icon: Users },
             { id: 'mechanics', label: 'ギミック', icon: Sparkles },
             { id: 'arena', label: '場設定', icon: Map },
             { id: 'json', label: 'JSON', icon: Code2 },
@@ -352,7 +493,7 @@ export const EditSidebar: React.FC<EditSidebarProps> = ({
           <button
             key={id}
             onClick={() => setTab(id)}
-            className={`flex flex-col items-center gap-0.5 rounded-md py-1.5 text-[11px] font-semibold transition ${
+            className={`flex flex-col items-center gap-0.5 rounded-md py-1.5 text-[10px] font-semibold transition ${
               tab === id
                 ? 'bg-amber-500/20 text-amber-300'
                 : 'text-slate-400 hover:bg-slate-800 hover:text-slate-200'
@@ -572,6 +713,257 @@ export const EditSidebar: React.FC<EditSidebarProps> = ({
           </div>
         )}
 
+        {/* === ACTORS TAB === */}
+        {tab === 'actors' && (
+          <div className="space-y-4">
+            {/* Add buttons */}
+            <div className="space-y-2 rounded-lg border border-slate-800 bg-slate-950/60 p-3">
+              <div className="font-bold text-amber-300">キャラクター追加（上限なし）</div>
+              <button
+                onClick={() => handleAddActor(createNewBossActor(plan.actors))}
+                className="flex w-full items-center justify-center gap-1.5 rounded border border-purple-500/40 bg-purple-500/15 px-2.5 py-1.5 text-xs font-semibold text-purple-200 transition hover:bg-purple-500/25"
+              >
+                <Crown className="h-3.5 w-3.5 shrink-0" />
+                BOSSを追加
+              </button>
+              <div className="grid grid-cols-3 gap-1.5">
+                <button
+                  onClick={() => handleAddActor(createNewPlayerActor(plan.actors, 'tank'))}
+                  className="flex items-center justify-center gap-1 rounded border border-blue-500/40 bg-blue-500/15 px-2 py-1.5 text-[11px] font-semibold text-blue-200 transition hover:bg-blue-500/25"
+                >
+                  <Plus className="h-3 w-3 shrink-0" />
+                  タンク
+                </button>
+                <button
+                  onClick={() => handleAddActor(createNewPlayerActor(plan.actors, 'healer'))}
+                  className="flex items-center justify-center gap-1 rounded border border-emerald-500/40 bg-emerald-500/15 px-2 py-1.5 text-[11px] font-semibold text-emerald-200 transition hover:bg-emerald-500/25"
+                >
+                  <Plus className="h-3 w-3 shrink-0" />
+                  ヒラ
+                </button>
+                <button
+                  onClick={() => handleAddActor(createNewPlayerActor(plan.actors, 'dps'))}
+                  className="flex items-center justify-center gap-1 rounded border border-rose-500/40 bg-rose-500/15 px-2 py-1.5 text-[11px] font-semibold text-rose-200 transition hover:bg-rose-500/25"
+                >
+                  <Plus className="h-3 w-3 shrink-0" />
+                  DPS
+                </button>
+              </div>
+            </div>
+
+            {/* Selected actor inspector */}
+            {selectedActorDef && (
+              <div className="space-y-2.5 rounded-lg border border-sky-500/40 bg-slate-950/80 p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="truncate font-bold text-sky-300">
+                    編集中: {selectedActorDef.name} ({selectedActorDef.id})
+                  </span>
+                  <button
+                    onClick={() => handleDeleteActor(selectedActorDef.id)}
+                    title="このキャラクターを削除"
+                    className="rounded p-1 text-rose-400 hover:bg-rose-500/20"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+
+                <div>
+                  <label className="mb-0.5 block text-[10px] text-slate-400">表示名</label>
+                  <input
+                    type="text"
+                    value={selectedActorDef.name}
+                    onChange={(e) =>
+                      handleUpdateActor(selectedActorDef.id, { name: e.target.value })
+                    }
+                    className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-white"
+                  />
+                </div>
+
+                {selectedActorDef.kind === 'player' && (
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="mb-0.5 block text-[10px] text-slate-400">ロール</label>
+                      <select
+                        value={selectedActorDef.role ?? 'dps'}
+                        onChange={(e) =>
+                          handleUpdateActor(selectedActorDef.id, {
+                            role: e.target.value as ActorRole,
+                          })
+                        }
+                        className="w-full rounded border border-slate-700 bg-slate-900 px-1.5 py-1 text-xs text-white"
+                      >
+                        <option value="tank">タンク</option>
+                        <option value="healer">ヒーラー</option>
+                        <option value="dps">DPS</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="mb-0.5 block text-[10px] text-slate-400">ジョブ略称</label>
+                      <input
+                        type="text"
+                        value={selectedActorDef.job ?? ''}
+                        onChange={(e) =>
+                          handleUpdateActor(selectedActorDef.id, {
+                            job: e.target.value || undefined,
+                          })
+                        }
+                        placeholder="例: PLD, WHM"
+                        className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-white"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="mb-0.5 block text-[10px] text-slate-400">サイズ半径 (m)</label>
+                    <input
+                      type="number"
+                      step={0.1}
+                      min={0.5}
+                      max={15}
+                      value={
+                        selectedActorDef.radius ?? (selectedActorDef.kind === 'boss' ? 4.0 : 1.05)
+                      }
+                      onChange={(e) =>
+                        handleUpdateActor(selectedActorDef.id, {
+                          radius: Math.max(0.5, parseFloat(e.target.value) || 1),
+                        })
+                      }
+                      className="w-full rounded border border-slate-700 bg-slate-900 px-1.5 py-1 font-mono text-xs text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-0.5 block text-[10px] text-slate-400">色</label>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="color"
+                        value={getActorColor(selectedActorDef)}
+                        onChange={(e) =>
+                          handleUpdateActor(selectedActorDef.id, { color: e.target.value })
+                        }
+                        className="h-7 w-9 cursor-pointer rounded border border-slate-700 bg-slate-900 p-0.5"
+                      />
+                      {selectedActorDef.color && selectedActorDef.kind === 'player' && (
+                        <button
+                          onClick={() =>
+                            handleUpdateActor(selectedActorDef.id, { color: undefined })
+                          }
+                          className="rounded border border-slate-700 bg-slate-800 px-1.5 py-1 text-[10px] text-slate-300 hover:bg-slate-700"
+                        >
+                          既定色
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Boss list */}
+            <div>
+              <div className="mb-1.5 flex items-center justify-between text-[11px] font-bold text-slate-400">
+                <span>BOSS ({bossActors.length})</span>
+              </div>
+              {bossActors.length === 0 ? (
+                <div className="rounded border border-dashed border-slate-800 px-2.5 py-2 text-[11px] text-slate-500">
+                  BOSSは配置されていません
+                </div>
+              ) : (
+                <div className="space-y-1">
+                  {bossActors.map((actor) => {
+                    const isSel = selection?.kind === 'actor' && selection.id === actor.id;
+                    return (
+                      <div
+                        key={actor.id}
+                        onClick={() => onSelect({ kind: 'actor', id: actor.id })}
+                        className={`flex cursor-pointer items-center justify-between rounded border px-2 py-1.5 transition ${
+                          isSel
+                            ? 'border-sky-400 bg-sky-500/15 text-white'
+                            : 'border-slate-800 bg-slate-950/60 text-slate-300 hover:bg-slate-800'
+                        }`}
+                      >
+                        <div className="flex min-w-0 flex-1 items-center gap-2">
+                          <span
+                            className="h-2.5 w-2.5 shrink-0 rounded-full"
+                            style={{ backgroundColor: getActorColor(actor) }}
+                          />
+                          <span className="truncate font-medium">{actor.name}</span>
+                          <span className="shrink-0 font-mono text-[10px] text-slate-500">
+                            {actor.id}
+                          </span>
+                        </div>
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleDeleteActor(actor.id);
+                          }}
+                          title={`${actor.name}を削除`}
+                          className="ml-2 rounded p-1 text-slate-500 hover:bg-rose-500/20 hover:text-rose-400"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Player list */}
+            <div>
+              <div className="mb-1.5 flex items-center justify-between text-[11px] font-bold text-slate-400">
+                <span>プレイヤー ({playerActors.length})</span>
+              </div>
+              {playerActors.length === 0 ? (
+                <div className="rounded border border-dashed border-slate-800 px-2.5 py-2 text-[11px] text-slate-500">
+                  プレイヤーは配置されていません
+                </div>
+              ) : (
+                <div className="space-y-1">
+                  {playerActors.map((actor) => {
+                    const isSel = selection?.kind === 'actor' && selection.id === actor.id;
+                    return (
+                      <div
+                        key={actor.id}
+                        onClick={() => onSelect({ kind: 'actor', id: actor.id })}
+                        className={`flex cursor-pointer items-center justify-between rounded border px-2 py-1.5 transition ${
+                          isSel
+                            ? 'border-sky-400 bg-sky-500/15 text-white'
+                            : 'border-slate-800 bg-slate-950/60 text-slate-300 hover:bg-slate-800'
+                        }`}
+                      >
+                        <div className="flex min-w-0 flex-1 items-center gap-2">
+                          <span
+                            className="h-2.5 w-2.5 shrink-0 rounded-full"
+                            style={{ backgroundColor: getActorColor(actor) }}
+                          />
+                          <span className="truncate font-medium">{actor.name}</span>
+                          {actor.job && (
+                            <span className="shrink-0 rounded bg-slate-800 px-1 py-0.5 font-mono text-[10px] text-slate-400">
+                              {actor.job}
+                            </span>
+                          )}
+                        </div>
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleDeleteActor(actor.id);
+                          }}
+                          title={`${actor.name}を削除`}
+                          className="ml-2 rounded p-1 text-slate-500 hover:bg-rose-500/20 hover:text-rose-400"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
         {/* === MECHANICS TAB === */}
         {tab === 'mechanics' && (
           <div className="space-y-4">
@@ -592,12 +984,23 @@ export const EditSidebar: React.FC<EditSidebarProps> = ({
                   </button>
                 )}
               </div>
+              {selectedPlayerDef && (
+                <div className="mb-1.5 rounded border border-sky-500/30 bg-sky-500/10 px-2 py-1 text-[10px] text-sky-200">
+                  選択中プレイヤー: <span className="font-bold">{selectedPlayerDef.name}</span>
+                  （頭割り・線・デバフ・頭上マーカーの対象に設定）
+                </div>
+              )}
               <div className="grid grid-cols-3 gap-1.5">
                 {MECHANIC_PRESETS.map((p) => (
                   <button
                     key={p.type}
                     onClick={() => {
-                      const created = createDefaultMechanic(p.type, currentTime);
+                      const created = createDefaultMechanic(
+                        p.type,
+                        currentTime,
+                        selectedPlayerDef?.id,
+                        defaultBossId
+                      );
                       onUpdatePlan({ ...plan, mechanics: [...plan.mechanics, created] });
                       onSelect({ kind: 'mechanic', ids: [created.id] });
                     }}
@@ -795,36 +1198,57 @@ export const EditSidebar: React.FC<EditSidebarProps> = ({
                 )}
 
                 {selectedMechanic.type === 'aoe_donut' && (
-                  <div className="grid grid-cols-2 gap-2">
+                  <>
                     <div>
-                      <label className="block text-[10px] text-slate-400">内半径 (m)</label>
-                      <input
-                        type="number"
-                        step={0.5}
-                        value={selectedMechanic.innerRadius}
+                      <label className="block text-[10px] text-slate-400">追従アクター</label>
+                      <select
+                        value={selectedMechanic.targetActorId ?? ''}
                         onChange={(e) =>
                           updateMechanic(selectedMechanic.id, {
-                            innerRadius: parseFloat(e.target.value) || 1,
+                            targetActorId: e.target.value || undefined,
                           })
                         }
-                        className="w-full rounded border border-slate-700 bg-slate-900 px-1.5 py-1 font-mono text-xs text-white"
-                      />
+                        className="w-full rounded border border-slate-700 bg-slate-900 px-1.5 py-1 text-xs text-white"
+                      >
+                        <option value="">固定座標</option>
+                        {actorOptions.map((a) => (
+                          <option key={a.id} value={a.id}>
+                            {a.label}
+                          </option>
+                        ))}
+                      </select>
                     </div>
-                    <div>
-                      <label className="block text-[10px] text-slate-400">外半径 (m)</label>
-                      <input
-                        type="number"
-                        step={0.5}
-                        value={selectedMechanic.outerRadius}
-                        onChange={(e) =>
-                          updateMechanic(selectedMechanic.id, {
-                            outerRadius: parseFloat(e.target.value) || 2,
-                          })
-                        }
-                        className="w-full rounded border border-slate-700 bg-slate-900 px-1.5 py-1 font-mono text-xs text-white"
-                      />
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="block text-[10px] text-slate-400">内半径 (m)</label>
+                        <input
+                          type="number"
+                          step={0.5}
+                          value={selectedMechanic.innerRadius}
+                          onChange={(e) =>
+                            updateMechanic(selectedMechanic.id, {
+                              innerRadius: parseFloat(e.target.value) || 1,
+                            })
+                          }
+                          className="w-full rounded border border-slate-700 bg-slate-900 px-1.5 py-1 font-mono text-xs text-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] text-slate-400">外半径 (m)</label>
+                        <input
+                          type="number"
+                          step={0.5}
+                          value={selectedMechanic.outerRadius}
+                          onChange={(e) =>
+                            updateMechanic(selectedMechanic.id, {
+                              outerRadius: parseFloat(e.target.value) || 2,
+                            })
+                          }
+                          className="w-full rounded border border-slate-700 bg-slate-900 px-1.5 py-1 font-mono text-xs text-white"
+                        />
+                      </div>
                     </div>
-                  </div>
+                  </>
                 )}
 
                 {selectedMechanic.type === 'aoe_cone' && (
@@ -1461,6 +1885,45 @@ export const EditSidebar: React.FC<EditSidebarProps> = ({
                     ))}
                 </div>
               )}
+            </div>
+
+            <div className="space-y-2.5 rounded-lg border border-slate-800 bg-slate-950/60 p-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-bold text-amber-300">パーティ配置</span>
+                {activeStep && (
+                  <span className="truncate text-[10px] text-slate-400">
+                    対象: {activeStep.title}
+                  </span>
+                )}
+              </div>
+              <button
+                disabled={!activeStep && sortedSteps.length === 0}
+                onClick={() => {
+                  const targetStep = activeStep ?? sortedSteps[0];
+                  if (!targetStep) return;
+                  const dist = Math.round(plan.arena.radius * 0.6 * 10) / 10;
+                  const validActorIds = new Set(plan.actors.map((a) => a.id));
+                  const nextActors = { ...targetStep.actors };
+                  CLOCKWISE_PLAYER_ORDER.forEach((actorId, idx) => {
+                    if (!validActorIds.has(actorId)) return;
+                    const pt = polarToCartesian(0, 0, dist, idx * 45);
+                    nextActors[actorId] = {
+                      ...(nextActors[actorId] ?? {}),
+                      x: Math.round(pt.x * 10) / 10,
+                      y: Math.round(pt.y * 10) / 10,
+                    };
+                  });
+                  updateStep(targetStep.id, (s) => ({
+                    ...s,
+                    actors: nextActors,
+                  }));
+                }}
+                title="北から時計回りに45°間隔で MT→D4→H2→D2→ST→D1→H1→D3 を現在のステップに配置"
+                className="flex w-full items-center justify-center gap-1.5 rounded border border-sky-500/40 bg-sky-500/15 px-2 py-1.5 text-[11px] font-semibold text-sky-200 transition hover:bg-sky-500/25 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <Users className="h-3.5 w-3.5 shrink-0" />
+                北から時計回り等間隔 (MT/D4/H2/D2/ST/D1/H1/D3)
+              </button>
             </div>
           </div>
         )}
