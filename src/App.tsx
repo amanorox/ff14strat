@@ -485,6 +485,18 @@ export function App() {
     setCurrentTime(step.time);
   };
 
+  const handleMoveStepTime = (stepId: string, time: number) => {
+    const clamped = Math.max(0, Math.min(plan.duration, Math.round(time * 10) / 10));
+    setIsPlaying(false);
+    setCurrentTime(clamped);
+    updatePlanContinuous((prev) => ({
+      ...prev,
+      steps: getSortedSteps(
+        prev.steps.map((s) => (s.id === stepId ? { ...s, time: clamped } : s))
+      ),
+    }));
+  };
+
   // Dragging an actor in Edit mode updates the activeStep's actor pose
   const handleMoveActor = (actorId: string, x: number, y: number) => {
     if (!activeStep) return;
@@ -992,6 +1004,8 @@ export function App() {
             onChangeRate={setPlaybackRate}
             onToggleLoop={() => setLoop((l) => !l)}
             onSelectStep={handleSelectStep}
+            onMoveStepTime={handleMoveStepTime}
+            onDragEnd={handleDragEnd}
             onAddStepAtCurrentTime={handleAddStepAtCurrentTime}
             onDuplicateActiveStep={handleDuplicateActiveStep}
             onDeleteActiveStep={handleDeleteActiveStep}

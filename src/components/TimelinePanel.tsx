@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useRef, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -26,6 +26,8 @@ interface TimelinePanelProps {
   onChangeRate: (rate: number) => void;
   onToggleLoop: () => void;
   onSelectStep: (step: TimelineStep) => void;
+  onMoveStepTime?: (stepId: string, time: number) => void;
+  onDragEnd?: () => void;
   onAddStepAtCurrentTime: () => void;
   onDuplicateActiveStep: () => void;
   onDeleteActiveStep: () => void;
@@ -46,12 +48,29 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
   onChangeRate,
   onToggleLoop,
   onSelectStep,
+  onMoveStepTime,
+  onDragEnd,
   onAddStepAtCurrentTime,
   onDuplicateActiveStep,
   onDeleteActiveStep,
 }) => {
   const sortedSteps = getSortedSteps(plan.steps);
   const duration = Math.max(1, plan.duration);
+  const trackRef = useRef<HTMLDivElement | null>(null);
+  const dragRef = useRef<{
+    stepId: string;
+    pointerId: number;
+    startX: number;
+    moved: boolean;
+  } | null>(null);
+  const [draggingStepId, setDraggingStepId] = useState<string | null>(null);
+
+  const clientXToTime = (clientX: number): number => {
+    const rect = trackRef.current?.getBoundingClientRect();
+    if (!rect || rect.width <= 0) return 0;
+    const pct = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+    return Math.round(pct * duration * 10) / 10;
+  };
 
   const jumpPrevStep = () => {
     const prev = [...sortedSteps].reverse().find((s) => s.time < currentTime - 0.15);
@@ -180,23 +199,93 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
       {/* Interactive Scrubber + Step Markers + Event Bands */}
       <div className="relative pt-5 pb-1">
         {/* Step pins row above scrubber */}
-        <div className="pointer-events-none absolute top-0 right-0 left-0 h-5">
+        <div ref={trackRef} className="pointer-events-none absolute top-0 right-0 left-0 h-5">
           {sortedSteps.map((step, idx) => {
             const pct = Math.max(0, Math.min(100, (step.time / duration) * 100));
             const isActive = step.id === activeStepId;
+            const isDragging = draggingStepId === step.id;
+            const canDrag = mode === 'edit' && Boolean(onMoveStepTime);
             return (
               <button
                 key={step.id}
-                onClick={() => onSelectStep(step)}
+                type="button"
+                onPointerDown={(e) => {
+                  if (!canDrag || e.button !== 0) return;
+                  e.stopPropagation();
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                  dragRef.current = {
+                    stepId: step.id,
+                    pointerId: e.pointerId,
+                    startX: e.clientX,
+                    moved: false,
+                  };
+                }}
+                onPointerMove={(e) => {
+                  const drag = dragRef.current;
+                  if (!drag || drag.stepId !== step.id || drag.pointerId !== e.pointerId) return;
+                  if (!drag.moved && Math.abs(e.clientX - drag.startX) >= 3) {
+                    drag.moved = true;
+                    setDraggingStepId(step.id);
+                  }
+                  if (drag.moved && onMoveStepTime) {
+                    onMoveStepTime(step.id, clientXToTime(e.clientX));
+                  }
+                }}
+                onPointerUp={(e) => {
+                  const drag = dragRef.current;
+                  if (!drag || drag.stepId !== step.id || drag.pointerId !== e.pointerId) return;
+                  if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                    e.currentTarget.releasePointerCapture(e.pointerId);
+                  }
+                  const wasMoved = drag.moved;
+                  dragRef.current = null;
+                  setDraggingStepId(null);
+                  if (wasMoved) {
+                    onDragEnd?.();
+                  } else {
+                    onSelectStep(step);
+                  }
+                }}
+                onPointerCancel={(e) => {
+                  const drag = dragRef.current;
+                  if (!drag || drag.stepId !== step.id || drag.pointerId !== e.pointerId) return;
+                  if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                    e.currentTarget.releasePointerCapture(e.pointerId);
+                  }
+                  const wasMoved = drag.moved;
+                  dragRef.current = null;
+                  setDraggingStepId(null);
+                  if (wasMoved) {
+                    onDragEnd?.();
+                  }
+                }}
+                onClick={() => {
+                  if (!canDrag) {
+                    onSelectStep(step);
+                  }
+                }}
                 style={{ left: `${pct}%` }}
-                title={`${step.time.toFixed(1)}s: ${step.title}`}
+                title={
+                  canDrag
+                    ? `${step.time.toFixed(1)}s: ${step.title}（ドラッグで時刻移動）`
+                    : `${step.time.toFixed(1)}s: ${step.title}`
+                }
                 className={`pointer-events-auto absolute top-0 -translate-x-1/2 rounded px-1.5 py-0.5 text-[10px] font-bold transition ${
-                  isActive
-                    ? 'z-20 bg-amber-400 text-slate-950 shadow'
-                    : 'z-10 bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white'
+                  canDrag ? (isDragging ? 'cursor-grabbing' : 'cursor-grab') : 'cursor-pointer'
+                } ${
+                  isDragging
+                    ? 'z-30 scale-110 bg-amber-300 text-slate-950 ring-2 ring-sky-400 shadow-lg'
+                    : isActive
+                      ? 'z-20 bg-amber-400 text-slate-950 shadow'
+                      : 'z-10 bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white'
                 }`}
               >
                 {idx + 1}
+                {isDragging && (
+                  <span className="pointer-events-none absolute -top-5 left-1/2 -translate-x-1/2 whitespace-nowrap rounded bg-slate-950/95 px-1 py-0.5 font-mono text-[9px] text-amber-300 ring-1 ring-amber-400/50">
+                    {step.time.toFixed(1)}s
+                  </span>
+                )}
               </button>
             );
           })}

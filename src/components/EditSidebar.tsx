@@ -291,6 +291,66 @@ function createDefaultMechanic(
   }
 }
 
+interface NumberSliderInputProps {
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  step: number;
+  sliderStep?: number;
+  inputMin?: number;
+  inputMax?: number;
+  labelClassName?: string;
+  onChange: (value: number) => void;
+}
+
+const NumberSliderInput: React.FC<NumberSliderInputProps> = ({
+  label,
+  value,
+  min,
+  max,
+  step,
+  sliderStep,
+  inputMin,
+  inputMax,
+  labelClassName = 'text-[10px] text-slate-400',
+  onChange,
+}) => {
+  const safeVal = Number.isFinite(value) ? value : min;
+  const sliderMin = Math.min(min, safeVal);
+  const sliderMax = Math.max(max, safeVal);
+
+  return (
+    <div>
+      <div className="mb-1 flex items-center justify-between gap-2">
+        <label className={`truncate ${labelClassName}`}>{label}</label>
+        <input
+          type="number"
+          step={step}
+          min={inputMin}
+          max={inputMax}
+          value={safeVal}
+          onChange={(e) => {
+            const parsed = parseFloat(e.target.value);
+            if (!Number.isFinite(parsed)) return;
+            onChange(parsed);
+          }}
+          className="w-16 shrink-0 rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-right font-mono text-xs text-white focus:border-amber-400 focus:outline-none"
+        />
+      </div>
+      <input
+        type="range"
+        min={sliderMin}
+        max={sliderMax}
+        step={sliderStep ?? step}
+        value={safeVal}
+        onChange={(e) => onChange(parseFloat(e.target.value))}
+        className="h-1.5 w-full cursor-pointer accent-amber-400"
+      />
+    </div>
+  );
+};
+
 export const EditSidebar: React.FC<EditSidebarProps> = ({
   plan,
   currentTime,
@@ -533,40 +593,38 @@ export const EditSidebar: React.FC<EditSidebarProps> = ({
                   />
                 </div>
 
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label className="mb-1 block text-[11px] text-slate-400">時刻 (秒)</label>
-                    <input
-                      type="number"
-                      step={0.1}
-                      min={0}
-                      max={plan.duration}
-                      value={activeStep.time}
-                      onChange={(e) => {
-                        const v = Math.max(0, parseFloat(e.target.value) || 0);
-                        updateStep(activeStep.id, (s) => ({ ...s, time: v }));
-                        onSeek(v);
-                      }}
-                      className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1.5 font-mono text-xs text-white focus:border-amber-400 focus:outline-none"
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-[11px] text-slate-400">補間イージング</label>
-                    <select
-                      value={activeStep.easing ?? 'easeInOut'}
-                      onChange={(e) =>
-                        updateStep(activeStep.id, (s) => ({
-                          ...s,
-                          easing: e.target.value as EasingType,
-                        }))
-                      }
-                      className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs text-white focus:border-amber-400 focus:outline-none"
-                    >
-                      <option value="easeInOut">Ease In-Out</option>
-                      <option value="easeOut">Ease Out (KB)</option>
-                      <option value="linear">Linear (等速)</option>
-                    </select>
-                  </div>
+                <NumberSliderInput
+                  label="時刻 (秒)"
+                  labelClassName="text-[11px] text-slate-400"
+                  value={activeStep.time}
+                  min={0}
+                  max={plan.duration}
+                  step={0.1}
+                  inputMin={0}
+                  inputMax={plan.duration}
+                  onChange={(raw) => {
+                    const v = Math.max(0, Math.round(raw * 10) / 10);
+                    updateStep(activeStep.id, (s) => ({ ...s, time: v }));
+                    onSeek(v);
+                  }}
+                />
+
+                <div>
+                  <label className="mb-1 block text-[11px] text-slate-400">補間イージング</label>
+                  <select
+                    value={activeStep.easing ?? 'easeInOut'}
+                    onChange={(e) =>
+                      updateStep(activeStep.id, (s) => ({
+                        ...s,
+                        easing: e.target.value as EasingType,
+                      }))
+                    }
+                    className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs text-white focus:border-amber-400 focus:outline-none"
+                  >
+                    <option value="easeInOut">Ease In-Out</option>
+                    <option value="easeOut">Ease Out (KB)</option>
+                    <option value="linear">Linear (等速)</option>
+                  </select>
                 </div>
 
                 <div>
@@ -587,15 +645,15 @@ export const EditSidebar: React.FC<EditSidebarProps> = ({
                     <div className="mb-2 font-bold text-sky-300">
                       選択中アクター: {selectedActorDef.name} ({selectedActorDef.id})
                     </div>
-                    <div className="grid grid-cols-3 gap-2">
-                      <div>
-                        <label className="block text-[10px] text-slate-400">X (m)</label>
-                        <input
-                          type="number"
-                          step={0.5}
+                    <div className="space-y-2">
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <NumberSliderInput
+                          label="X (m)"
                           value={activeStep.actors[selectedActorDef.id].x}
-                          onChange={(e) => {
-                            const x = parseFloat(e.target.value) || 0;
+                          min={-plan.arena.radius}
+                          max={plan.arena.radius}
+                          step={0.5}
+                          onChange={(x) => {
                             updateStep(activeStep.id, (s) => ({
                               ...s,
                               actors: {
@@ -607,17 +665,14 @@ export const EditSidebar: React.FC<EditSidebarProps> = ({
                               },
                             }));
                           }}
-                          className="w-full rounded border border-slate-700 bg-slate-900 px-1.5 py-1 font-mono text-xs text-white"
                         />
-                      </div>
-                      <div>
-                        <label className="block text-[10px] text-slate-400">Y (m)</label>
-                        <input
-                          type="number"
-                          step={0.5}
+                        <NumberSliderInput
+                          label="Y (m)"
                           value={activeStep.actors[selectedActorDef.id].y}
-                          onChange={(e) => {
-                            const y = parseFloat(e.target.value) || 0;
+                          min={-plan.arena.radius}
+                          max={plan.arena.radius}
+                          step={0.5}
+                          onChange={(y) => {
                             updateStep(activeStep.id, (s) => ({
                               ...s,
                               actors: {
@@ -629,32 +684,29 @@ export const EditSidebar: React.FC<EditSidebarProps> = ({
                               },
                             }));
                           }}
-                          className="w-full rounded border border-slate-700 bg-slate-900 px-1.5 py-1 font-mono text-xs text-white"
                         />
                       </div>
                       {selectedActorDef.kind === 'boss' && (
-                        <div>
-                          <label className="block text-[10px] text-slate-400">向き (°)</label>
-                          <input
-                            type="number"
-                            step={15}
-                            value={activeStep.actors[selectedActorDef.id].facing ?? 0}
-                            onChange={(e) => {
-                              const facing = ((parseFloat(e.target.value) || 0) + 360) % 360;
-                              updateStep(activeStep.id, (s) => ({
-                                ...s,
-                                actors: {
-                                  ...s.actors,
-                                  [selectedActorDef.id]: {
-                                    ...s.actors[selectedActorDef.id],
-                                    facing,
-                                  },
+                        <NumberSliderInput
+                          label="向き (°)"
+                          value={activeStep.actors[selectedActorDef.id].facing ?? 0}
+                          min={0}
+                          max={355}
+                          step={5}
+                          onChange={(raw) => {
+                            const facing = ((raw % 360) + 360) % 360;
+                            updateStep(activeStep.id, (s) => ({
+                              ...s,
+                              actors: {
+                                ...s.actors,
+                                [selectedActorDef.id]: {
+                                  ...s.actors[selectedActorDef.id],
+                                  facing,
                                 },
-                              }));
-                            }}
-                            className="w-full rounded border border-slate-700 bg-slate-900 px-1.5 py-1 font-mono text-xs text-white"
-                          />
-                        </div>
+                              },
+                            }));
+                          }}
+                        />
                       )}
                     </div>
 
@@ -814,25 +866,23 @@ export const EditSidebar: React.FC<EditSidebarProps> = ({
                   </div>
                 )}
 
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label className="mb-0.5 block text-[10px] text-slate-400">サイズ半径 (m)</label>
-                    <input
-                      type="number"
-                      step={0.1}
-                      min={0.5}
-                      max={15}
-                      value={
-                        selectedActorDef.radius ?? (selectedActorDef.kind === 'boss' ? 4.0 : 1.05)
-                      }
-                      onChange={(e) =>
-                        handleUpdateActor(selectedActorDef.id, {
-                          radius: Math.max(0.5, parseFloat(e.target.value) || 1),
-                        })
-                      }
-                      className="w-full rounded border border-slate-700 bg-slate-900 px-1.5 py-1 font-mono text-xs text-white"
-                    />
-                  </div>
+                <div className="space-y-2.5">
+                  <NumberSliderInput
+                    label="サイズ半径 (m)"
+                    value={
+                      selectedActorDef.radius ?? (selectedActorDef.kind === 'boss' ? 4.0 : 1.05)
+                    }
+                    min={0.5}
+                    max={15}
+                    step={0.1}
+                    inputMin={0.5}
+                    inputMax={15}
+                    onChange={(v) =>
+                      handleUpdateActor(selectedActorDef.id, {
+                        radius: Math.max(0.5, Math.round(v * 10) / 10),
+                      })
+                    }
+                  />
                   <div>
                     <label className="mb-0.5 block text-[10px] text-slate-400">色</label>
                     <div className="flex items-center gap-1.5">
@@ -1110,95 +1160,51 @@ export const EditSidebar: React.FC<EditSidebarProps> = ({
                   />
                 </div>
 
-                <div className="grid grid-cols-3 gap-1.5">
-                  <div>
-                    <label className="block text-[10px] text-slate-400">開始(s)</label>
-                    <input
-                      type="number"
-                      step={0.1}
-                      value={selectedMechanic.startTime}
-                      onChange={(e) =>
-                        updateMechanic(selectedMechanic.id, {
-                          startTime: parseFloat(e.target.value) || 0,
-                        })
-                      }
-                      className="w-full rounded border border-slate-700 bg-slate-900 px-1.5 py-1 font-mono text-xs text-white"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[10px] text-slate-400">着弾(s)</label>
-                    <input
-                      type="number"
-                      step={0.1}
-                      value={selectedMechanic.resolveTime ?? selectedMechanic.endTime}
-                      onChange={(e) =>
-                        updateMechanic(selectedMechanic.id, {
-                          resolveTime: parseFloat(e.target.value) || 0,
-                        })
-                      }
-                      className="w-full rounded border border-slate-700 bg-slate-900 px-1.5 py-1 font-mono text-xs text-white"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[10px] text-slate-400">終了(s)</label>
-                    <input
-                      type="number"
-                      step={0.1}
-                      value={selectedMechanic.endTime}
-                      onChange={(e) =>
-                        updateMechanic(selectedMechanic.id, {
-                          endTime: parseFloat(e.target.value) || 0,
-                        })
-                      }
-                      className="w-full rounded border border-slate-700 bg-slate-900 px-1.5 py-1 font-mono text-xs text-white"
-                    />
-                  </div>
+                <div className="space-y-2">
+                  <NumberSliderInput
+                    label="開始 (s)"
+                    value={selectedMechanic.startTime}
+                    min={0}
+                    max={plan.duration}
+                    step={0.1}
+                    inputMin={0}
+                    onChange={(v) =>
+                      updateMechanic(selectedMechanic.id, {
+                        startTime: Math.max(0, Math.round(v * 10) / 10),
+                      })
+                    }
+                  />
+                  <NumberSliderInput
+                    label="着弾 (s)"
+                    value={selectedMechanic.resolveTime ?? selectedMechanic.endTime}
+                    min={0}
+                    max={plan.duration}
+                    step={0.1}
+                    inputMin={0}
+                    onChange={(v) =>
+                      updateMechanic(selectedMechanic.id, {
+                        resolveTime: Math.max(0, Math.round(v * 10) / 10),
+                      })
+                    }
+                  />
+                  <NumberSliderInput
+                    label="終了 (s)"
+                    value={selectedMechanic.endTime}
+                    min={0}
+                    max={plan.duration}
+                    step={0.1}
+                    inputMin={0}
+                    onChange={(v) =>
+                      updateMechanic(selectedMechanic.id, {
+                        endTime: Math.max(0, Math.round(v * 10) / 10),
+                      })
+                    }
+                  />
                 </div>
 
                 {/* Type-specific properties */}
                 {(selectedMechanic.type === 'aoe_circle' || selectedMechanic.type === 'stack') && (
-                  <>
-                    <div className="grid grid-cols-2 gap-2">
-                      <div>
-                        <label className="block text-[10px] text-slate-400">追従アクター</label>
-                        <select
-                          value={selectedMechanic.targetActorId ?? ''}
-                          onChange={(e) =>
-                            updateMechanic(selectedMechanic.id, {
-                              targetActorId: e.target.value || undefined,
-                            })
-                          }
-                          className="w-full rounded border border-slate-700 bg-slate-900 px-1.5 py-1 text-xs text-white"
-                        >
-                          <option value="">固定座標</option>
-                          {actorOptions.map((a) => (
-                            <option key={a.id} value={a.id}>
-                              {a.label}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                      <div>
-                        <label className="block text-[10px] text-slate-400">半径 (m)</label>
-                        <input
-                          type="number"
-                          step={0.5}
-                          min={0.5}
-                          value={selectedMechanic.radius}
-                          onChange={(e) =>
-                            updateMechanic(selectedMechanic.id, {
-                              radius: parseFloat(e.target.value) || 1,
-                            })
-                          }
-                          className="w-full rounded border border-slate-700 bg-slate-900 px-1.5 py-1 font-mono text-xs text-white"
-                        />
-                      </div>
-                    </div>
-                  </>
-                )}
-
-                {selectedMechanic.type === 'aoe_donut' && (
-                  <>
+                  <div className="space-y-2">
                     <div>
                       <label className="block text-[10px] text-slate-400">追従アクター</label>
                       <select
@@ -1218,164 +1224,189 @@ export const EditSidebar: React.FC<EditSidebarProps> = ({
                         ))}
                       </select>
                     </div>
-                    <div className="grid grid-cols-2 gap-2">
-                      <div>
-                        <label className="block text-[10px] text-slate-400">内半径 (m)</label>
-                        <input
-                          type="number"
-                          step={0.5}
-                          value={selectedMechanic.innerRadius}
-                          onChange={(e) =>
-                            updateMechanic(selectedMechanic.id, {
-                              innerRadius: parseFloat(e.target.value) || 1,
-                            })
-                          }
-                          className="w-full rounded border border-slate-700 bg-slate-900 px-1.5 py-1 font-mono text-xs text-white"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[10px] text-slate-400">外半径 (m)</label>
-                        <input
-                          type="number"
-                          step={0.5}
-                          value={selectedMechanic.outerRadius}
-                          onChange={(e) =>
-                            updateMechanic(selectedMechanic.id, {
-                              outerRadius: parseFloat(e.target.value) || 2,
-                            })
-                          }
-                          className="w-full rounded border border-slate-700 bg-slate-900 px-1.5 py-1 font-mono text-xs text-white"
-                        />
-                      </div>
+                    <NumberSliderInput
+                      label="半径 (m)"
+                      value={selectedMechanic.radius}
+                      min={0.5}
+                      max={Math.max(30, plan.arena.radius * 2)}
+                      step={0.5}
+                      inputMin={0.5}
+                      onChange={(v) =>
+                        updateMechanic(selectedMechanic.id, {
+                          radius: Math.max(0.5, v),
+                        })
+                      }
+                    />
+                  </div>
+                )}
+
+                {selectedMechanic.type === 'aoe_donut' && (
+                  <div className="space-y-2">
+                    <div>
+                      <label className="block text-[10px] text-slate-400">追従アクター</label>
+                      <select
+                        value={selectedMechanic.targetActorId ?? ''}
+                        onChange={(e) =>
+                          updateMechanic(selectedMechanic.id, {
+                            targetActorId: e.target.value || undefined,
+                          })
+                        }
+                        className="w-full rounded border border-slate-700 bg-slate-900 px-1.5 py-1 text-xs text-white"
+                      >
+                        <option value="">固定座標</option>
+                        {actorOptions.map((a) => (
+                          <option key={a.id} value={a.id}>
+                            {a.label}
+                          </option>
+                        ))}
+                      </select>
                     </div>
-                  </>
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <NumberSliderInput
+                        label="内半径 (m)"
+                        value={selectedMechanic.innerRadius}
+                        min={0.5}
+                        max={Math.max(30, plan.arena.radius * 2)}
+                        step={0.5}
+                        inputMin={0.5}
+                        onChange={(v) =>
+                          updateMechanic(selectedMechanic.id, {
+                            innerRadius: Math.max(0.5, v),
+                          })
+                        }
+                      />
+                      <NumberSliderInput
+                        label="外半径 (m)"
+                        value={selectedMechanic.outerRadius}
+                        min={1}
+                        max={Math.max(40, plan.arena.radius * 2.5)}
+                        step={0.5}
+                        inputMin={1}
+                        onChange={(v) =>
+                          updateMechanic(selectedMechanic.id, {
+                            outerRadius: Math.max(1, v),
+                          })
+                        }
+                      />
+                    </div>
+                  </div>
                 )}
 
                 {selectedMechanic.type === 'aoe_cone' && (
-                  <div className="grid grid-cols-3 gap-1.5">
-                    <div>
-                      <label className="block text-[10px] text-slate-400">角度(°)</label>
-                      <input
-                        type="number"
-                        step={15}
-                        value={selectedMechanic.angle ?? 0}
-                        onChange={(e) =>
-                          updateMechanic(selectedMechanic.id, {
-                            angle: parseFloat(e.target.value) || 0,
-                          })
-                        }
-                        className="w-full rounded border border-slate-700 bg-slate-900 px-1.5 py-1 font-mono text-xs text-white"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[10px] text-slate-400">開き角(°)</label>
-                      <input
-                        type="number"
-                        step={15}
-                        value={selectedMechanic.spreadAngle}
-                        onChange={(e) =>
-                          updateMechanic(selectedMechanic.id, {
-                            spreadAngle: parseFloat(e.target.value) || 60,
-                          })
-                        }
-                        className="w-full rounded border border-slate-700 bg-slate-900 px-1.5 py-1 font-mono text-xs text-white"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[10px] text-slate-400">距離(m)</label>
-                      <input
-                        type="number"
-                        step={1}
-                        value={selectedMechanic.radius}
-                        onChange={(e) =>
-                          updateMechanic(selectedMechanic.id, {
-                            radius: parseFloat(e.target.value) || 10,
-                          })
-                        }
-                        className="w-full rounded border border-slate-700 bg-slate-900 px-1.5 py-1 font-mono text-xs text-white"
-                      />
-                    </div>
+                  <div className="space-y-2">
+                    <NumberSliderInput
+                      label="角度 (°)"
+                      value={selectedMechanic.angle ?? 0}
+                      min={0}
+                      max={355}
+                      step={5}
+                      onChange={(v) =>
+                        updateMechanic(selectedMechanic.id, {
+                          angle: ((v % 360) + 360) % 360,
+                        })
+                      }
+                    />
+                    <NumberSliderInput
+                      label="開き角 (°)"
+                      value={selectedMechanic.spreadAngle}
+                      min={5}
+                      max={360}
+                      step={5}
+                      inputMin={5}
+                      inputMax={360}
+                      onChange={(v) =>
+                        updateMechanic(selectedMechanic.id, {
+                          spreadAngle: Math.max(5, Math.min(360, v)),
+                        })
+                      }
+                    />
+                    <NumberSliderInput
+                      label="距離 (m)"
+                      value={selectedMechanic.radius}
+                      min={1}
+                      max={Math.max(40, plan.arena.radius * 2.5)}
+                      step={1}
+                      inputMin={1}
+                      onChange={(v) =>
+                        updateMechanic(selectedMechanic.id, {
+                          radius: Math.max(1, v),
+                        })
+                      }
+                    />
                   </div>
                 )}
 
                 {(selectedMechanic.type === 'aoe_line' || selectedMechanic.type === 'aoe_cross') && (
-                  <div className="grid grid-cols-3 gap-1.5">
-                    <div>
-                      <label className="block text-[10px] text-slate-400">幅 (m)</label>
-                      <input
-                        type="number"
-                        step={0.5}
-                        value={selectedMechanic.width}
-                        onChange={(e) =>
-                          updateMechanic(selectedMechanic.id, {
-                            width: parseFloat(e.target.value) || 2,
-                          })
-                        }
-                        className="w-full rounded border border-slate-700 bg-slate-900 px-1.5 py-1 font-mono text-xs text-white"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[10px] text-slate-400">長さ (m)</label>
-                      <input
-                        type="number"
-                        step={1}
-                        value={selectedMechanic.length}
-                        onChange={(e) =>
-                          updateMechanic(selectedMechanic.id, {
-                            length: parseFloat(e.target.value) || 10,
-                          })
-                        }
-                        className="w-full rounded border border-slate-700 bg-slate-900 px-1.5 py-1 font-mono text-xs text-white"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[10px] text-slate-400">角度 (°)</label>
-                      <input
-                        type="number"
-                        step={15}
-                        value={selectedMechanic.angle ?? 0}
-                        onChange={(e) =>
-                          updateMechanic(selectedMechanic.id, {
-                            angle: parseFloat(e.target.value) || 0,
-                          })
-                        }
-                        className="w-full rounded border border-slate-700 bg-slate-900 px-1.5 py-1 font-mono text-xs text-white"
-                      />
-                    </div>
+                  <div className="space-y-2">
+                    <NumberSliderInput
+                      label="幅 (m)"
+                      value={selectedMechanic.width}
+                      min={0.5}
+                      max={Math.max(30, plan.arena.radius * 1.5)}
+                      step={0.5}
+                      inputMin={0.5}
+                      onChange={(v) =>
+                        updateMechanic(selectedMechanic.id, {
+                          width: Math.max(0.5, v),
+                        })
+                      }
+                    />
+                    <NumberSliderInput
+                      label="長さ (m)"
+                      value={selectedMechanic.length}
+                      min={1}
+                      max={Math.max(50, plan.arena.radius * 3)}
+                      step={1}
+                      inputMin={1}
+                      onChange={(v) =>
+                        updateMechanic(selectedMechanic.id, {
+                          length: Math.max(1, v),
+                        })
+                      }
+                    />
+                    <NumberSliderInput
+                      label="角度 (°)"
+                      value={selectedMechanic.angle ?? 0}
+                      min={0}
+                      max={355}
+                      step={5}
+                      onChange={(v) =>
+                        updateMechanic(selectedMechanic.id, {
+                          angle: ((v % 360) + 360) % 360,
+                        })
+                      }
+                    />
                   </div>
                 )}
 
                 {selectedMechanic.type === 'tower' && (
-                  <div className="grid grid-cols-2 gap-2">
-                    <div>
-                      <label className="block text-[10px] text-slate-400">半径 (m)</label>
-                      <input
-                        type="number"
-                        step={0.5}
-                        value={selectedMechanic.radius}
-                        onChange={(e) =>
-                          updateMechanic(selectedMechanic.id, {
-                            radius: parseFloat(e.target.value) || 2,
-                          })
-                        }
-                        className="w-full rounded border border-slate-700 bg-slate-900 px-1.5 py-1 font-mono text-xs text-white"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[10px] text-slate-400">必要人数</label>
-                      <input
-                        type="number"
-                        min={1}
-                        max={8}
-                        value={selectedMechanic.requiredCount ?? 1}
-                        onChange={(e) =>
-                          updateMechanic(selectedMechanic.id, {
-                            requiredCount: parseInt(e.target.value, 10) || 1,
-                          })
-                        }
-                        className="w-full rounded border border-slate-700 bg-slate-900 px-1.5 py-1 font-mono text-xs text-white"
-                      />
-                    </div>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <NumberSliderInput
+                      label="半径 (m)"
+                      value={selectedMechanic.radius}
+                      min={0.5}
+                      max={Math.max(20, plan.arena.radius)}
+                      step={0.5}
+                      inputMin={0.5}
+                      onChange={(v) =>
+                        updateMechanic(selectedMechanic.id, {
+                          radius: Math.max(0.5, v),
+                        })
+                      }
+                    />
+                    <NumberSliderInput
+                      label="必要人数"
+                      value={selectedMechanic.requiredCount ?? 1}
+                      min={1}
+                      max={Math.max(8, playerActors.length)}
+                      step={1}
+                      inputMin={1}
+                      onChange={(v) =>
+                        updateMechanic(selectedMechanic.id, {
+                          requiredCount: Math.max(1, Math.round(v)),
+                        })
+                      }
+                    />
                   </div>
                 )}
 
@@ -1573,63 +1604,60 @@ export const EditSidebar: React.FC<EditSidebarProps> = ({
                   className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs text-white"
                 />
               </div>
-              <div>
-                <label className="mb-1 block text-[11px] text-slate-400">総再生時間 (秒)</label>
-                <input
-                  type="number"
-                  min={2}
-                  step={1}
-                  value={plan.duration}
-                  onChange={(e) =>
-                    onUpdatePlan({ ...plan, duration: Math.max(2, parseFloat(e.target.value) || 10) })
-                  }
-                  className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1.5 font-mono text-xs text-white"
-                />
-              </div>
+              <NumberSliderInput
+                label="総再生時間 (秒)"
+                labelClassName="text-[11px] text-slate-400"
+                value={plan.duration}
+                min={2}
+                max={Math.max(120, Math.ceil(plan.duration))}
+                step={1}
+                inputMin={2}
+                onChange={(v) =>
+                  onUpdatePlan({ ...plan, duration: Math.max(2, v) })
+                }
+              />
             </div>
 
             <div className="space-y-2.5 rounded-lg border border-slate-800 bg-slate-950/60 p-3">
               <div className="font-bold text-amber-300">フィールド形状・床模様</div>
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="mb-1 block text-[11px] text-slate-400">形状</label>
-                  <select
-                    value={plan.arena.shape}
-                    onChange={(e) =>
-                      onUpdatePlan({
-                        ...plan,
-                        arena: {
-                          ...plan.arena,
-                          shape: e.target.value as 'circle' | 'square',
-                        },
-                      })
-                    }
-                    className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs text-white"
-                  >
-                    <option value="circle">円形</option>
-                    <option value="square">正方形</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="mb-1 block text-[11px] text-slate-400">半径 (m)</label>
-                  <input
-                    type="number"
-                    min={10}
-                    max={40}
-                    value={plan.arena.radius}
-                    onChange={(e) =>
-                      onUpdatePlan({
-                        ...plan,
-                        arena: {
-                          ...plan.arena,
-                          radius: Math.max(10, parseFloat(e.target.value) || 20),
-                        },
-                      })
-                    }
-                    className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1.5 font-mono text-xs text-white"
-                  />
-                </div>
+              <div>
+                <label className="mb-1 block text-[11px] text-slate-400">形状</label>
+                <select
+                  value={plan.arena.shape}
+                  onChange={(e) =>
+                    onUpdatePlan({
+                      ...plan,
+                      arena: {
+                        ...plan.arena,
+                        shape: e.target.value as 'circle' | 'square',
+                      },
+                    })
+                  }
+                  className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs text-white"
+                >
+                  <option value="circle">円形</option>
+                  <option value="square">正方形</option>
+                </select>
               </div>
+              <NumberSliderInput
+                label="半径 (m)"
+                labelClassName="text-[11px] text-slate-400"
+                value={plan.arena.radius}
+                min={10}
+                max={40}
+                step={1}
+                inputMin={10}
+                inputMax={40}
+                onChange={(v) =>
+                  onUpdatePlan({
+                    ...plan,
+                    arena: {
+                      ...plan.arena,
+                      radius: Math.max(10, Math.min(40, v)),
+                    },
+                  })
+                }
+              />
 
               <div>
                 <label className="mb-1 block text-[11px] text-slate-400">床模様プリセット</label>
