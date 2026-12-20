@@ -173,8 +173,8 @@ function createDefaultMechanic(
         id,
         type,
         label: '扇形AoE',
-        sourceActorId: defaultBossId,
-        useSourceFacing: true,
+        x: 0,
+        y: 0,
         angle: 0,
         spreadAngle: 90,
         radius: 20,
@@ -187,7 +187,8 @@ function createDefaultMechanic(
         id,
         type,
         label: '直線AoE',
-        sourceActorId: defaultBossId,
+        x: 0,
+        y: 0,
         angle: 0,
         width: 5,
         length: 22,
@@ -251,7 +252,8 @@ function createDefaultMechanic(
         id,
         type,
         label: 'ノックバック',
-        sourceActorId: defaultBossId,
+        x: 0,
+        y: 0,
         direction: 'radial',
         distance: 10,
         startTime,
@@ -1294,6 +1296,40 @@ export const EditSidebar: React.FC<EditSidebarProps> = ({
 
                 {selectedMechanic.type === 'aoe_cone' && (
                   <div className="space-y-2">
+                    <div>
+                      <label className="block text-[10px] text-slate-400">発生元アクター</label>
+                      <select
+                        value={selectedMechanic.sourceActorId ?? ''}
+                        onChange={(e) =>
+                          updateMechanic(selectedMechanic.id, {
+                            sourceActorId: e.target.value || undefined,
+                          })
+                        }
+                        className="w-full rounded border border-slate-700 bg-slate-900 px-1.5 py-1 text-xs text-white"
+                      >
+                        <option value="">固定座標（自由移動）</option>
+                        {actorOptions.map((a) => (
+                          <option key={a.id} value={a.id}>
+                            {a.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    {selectedMechanic.sourceActorId && (
+                      <label className="flex cursor-pointer items-center gap-1.5 text-[11px] text-slate-300">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(selectedMechanic.useSourceFacing)}
+                          onChange={(e) =>
+                            updateMechanic(selectedMechanic.id, {
+                              useSourceFacing: e.target.checked,
+                            })
+                          }
+                          className="accent-amber-400"
+                        />
+                        発生元の向きに連動
+                      </label>
+                    )}
                     <NumberSliderInput
                       label="角度 (°)"
                       value={selectedMechanic.angle ?? 0}
@@ -1338,6 +1374,27 @@ export const EditSidebar: React.FC<EditSidebarProps> = ({
 
                 {(selectedMechanic.type === 'aoe_line' || selectedMechanic.type === 'aoe_cross') && (
                   <div className="space-y-2">
+                    {selectedMechanic.type === 'aoe_line' && (
+                      <div>
+                        <label className="block text-[10px] text-slate-400">発生元アクター</label>
+                        <select
+                          value={selectedMechanic.sourceActorId ?? ''}
+                          onChange={(e) =>
+                            updateMechanic(selectedMechanic.id, {
+                              sourceActorId: e.target.value || undefined,
+                            })
+                          }
+                          className="w-full rounded border border-slate-700 bg-slate-900 px-1.5 py-1 text-xs text-white"
+                        >
+                          <option value="">固定座標（自由移動）</option>
+                          {actorOptions.map((a) => (
+                            <option key={a.id} value={a.id}>
+                              {a.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
                     <NumberSliderInput
                       label="幅 (m)"
                       value={selectedMechanic.width}
@@ -1444,6 +1501,74 @@ export const EditSidebar: React.FC<EditSidebarProps> = ({
                         ))}
                       </select>
                     </div>
+                  </div>
+                )}
+
+                {selectedMechanic.type === 'knockback' && (
+                  <div className="space-y-2">
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="block text-[10px] text-slate-400">発生元アクター</label>
+                        <select
+                          value={selectedMechanic.sourceActorId ?? ''}
+                          onChange={(e) =>
+                            updateMechanic(selectedMechanic.id, {
+                              sourceActorId: e.target.value || undefined,
+                            })
+                          }
+                          className="w-full rounded border border-slate-700 bg-slate-900 px-1.5 py-1 text-xs text-white"
+                        >
+                          <option value="">固定座標（自由移動）</option>
+                          {actorOptions.map((a) => (
+                            <option key={a.id} value={a.id}>
+                              {a.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[10px] text-slate-400">方向タイプ</label>
+                        <select
+                          value={selectedMechanic.direction ?? 'radial'}
+                          onChange={(e) =>
+                            updateMechanic(selectedMechanic.id, {
+                              direction: e.target.value as 'radial' | 'linear',
+                            })
+                          }
+                          className="w-full rounded border border-slate-700 bg-slate-900 px-1.5 py-1 text-xs text-white"
+                        >
+                          <option value="radial">放射状 (中心から外)</option>
+                          <option value="linear">直線 (一方向)</option>
+                        </select>
+                      </div>
+                    </div>
+                    <NumberSliderInput
+                      label="距離 (m)"
+                      value={selectedMechanic.distance}
+                      min={1}
+                      max={Math.max(30, plan.arena.radius * 2)}
+                      step={0.5}
+                      inputMin={1}
+                      onChange={(v) =>
+                        updateMechanic(selectedMechanic.id, {
+                          distance: Math.max(1, v),
+                        })
+                      }
+                    />
+                    {selectedMechanic.direction === 'linear' && (
+                      <NumberSliderInput
+                        label="角度 (°)"
+                        value={selectedMechanic.angle ?? 180}
+                        min={0}
+                        max={355}
+                        step={5}
+                        onChange={(v) =>
+                          updateMechanic(selectedMechanic.id, {
+                            angle: ((v % 360) + 360) % 360,
+                          })
+                        }
+                      />
+                    )}
                   </div>
                 )}
 
