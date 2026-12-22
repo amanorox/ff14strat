@@ -6,7 +6,8 @@ import {
   getActorFullPath,
   isMechanicRelatedToActor,
 } from '../engine/interpolate';
-import { getActorColor, MechanicEvent, StrategyPlan } from '../types/strategy';
+import { CanvasAnnotation, getActorColor, MechanicEvent, StrategyPlan } from '../types/strategy';
+import { estimateTextBox, isAnnotationVisibleAt, PlacementTool } from '../utils/annotations';
 import {
   angleBetweenPoints,
   degToRadFF14,
@@ -20,6 +21,7 @@ export type SelectionTarget =
   | { kind: 'actor'; id: string }
   | { kind: 'mechanic'; ids: string[] }
   | { kind: 'marker'; id: string }
+  | { kind: 'annotation'; id: string }
   | null;
 
 export interface ViewportState {
@@ -41,13 +43,16 @@ interface ArenaCanvasProps {
   showTrajectories: boolean;
   selection: SelectionTarget;
   viewport: ViewportState;
+  placementTool: PlacementTool;
   onViewportChange: (next: ViewportState) => void;
   onSelect: (target: SelectionTarget) => void;
+  onPlaceAnnotation: (x: number, y: number, tool: NonNullable<PlacementTool>) => void;
   onMoveActor: (actorId: string, x: number, y: number) => void;
   onRotateActor: (actorId: string, facing: number) => void;
   onMoveMarker: (markerId: string, x: number, y: number) => void;
   onUpdateMechanic: (mechanicId: string, patch: Partial<MechanicEvent>) => void;
   onUpdateMechanics: (updates: Array<{ id: string; patch: Partial<MechanicEvent> }>) => void;
+  onUpdateAnnotation: (annotationId: string, patch: Partial<CanvasAnnotation>) => void;
   onDragEnd?: () => void;
 }
 
@@ -144,6 +149,15 @@ type DragState =
       collapseToId?: string;
     }
   | { kind: 'mechanic_handle'; id: string; handle: MechanicHandleKind }
+  | { kind: 'annotation'; id: string; offsetX: number; offsetY: number }
+  | { kind: 'annotation_rotate'; id: string }
+  | {
+      kind: 'annotation_resize';
+      id: string;
+      mode: 'corner' | 'width' | 'height' | 'text_size';
+      startDist: number;
+      startFontSize: number;
+    }
   | null;
 
 interface DragHud {
@@ -185,13 +199,16 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
   showTrajectories,
   selection,
   viewport,
+  placementTool,
   onViewportChange,
   onSelect,
+  onPlaceAnnotation,
   onMoveActor,
   onRotateActor,
   onMoveMarker,
   onUpdateMechanic,
   onUpdateMechanics,
+  onUpdateAnnotation,
   onDragEnd,
 }) => {
   const svgRef = useRef<SVGSVGElement | null>(null);
@@ -624,6 +641,76 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
           onUpdateMechanic(ev.id, { toX: nx, toY: ny });
           setDragHud({ ...hudPos, text: `終点 (${nx.toFixed(1)}, ${ny.toFixed(1)})` });
           break;
+        }
+      }
+    } else if (dragState.kind === 'annotation') {
+      const world = clientToWorld(e.clientX, e.clientY, false);
+      const limit = r + pad - 0.5;
+      const nx = clamp(round1(world.x - dragState.offsetX), -limit, limit);
+      const ny = clamp(round1(world.y - dragState.offsetY), -limit, limit);
+      onUpdateAnnotation(dragState.id, { x: nx, y: ny });
+      setDragHud({ x: nx, y: ny, text: `(${nx.toFixed(1)}, ${ny.toFixed(1)})` });
+    } else if (dragState.kind === 'annotation_rotate') {
+      const ann = (plan.annotations ?? []).find((a) => a.id === dragState.id);
+      if (!ann) return;
+      const world = clientToWorld(e.clientX, e.clientY, false);
+      const rotation = normalizeAngle(
+        snapAngle(angleBetweenPoints(ann.x, ann.y, world.x, world.y), e.shiftKey)
+      );
+      onUpdateAnnotation(ann.id, { rotation });
+      setDragHud({
+        x: clamp(world.x, -(r + pad - 2), r + pad - 2),
+        y: clamp(world.y, -(r + pad - 2), r + pad - 2),
+        text: `角度 ${rotation}°`,
+      });
+    } else if (dragState.kind === 'annotation_resize') {
+      const ann = (plan.annotations ?? []).find((a) => a.id === dragState.id);
+      if (!ann) return;
+      const world = clientToWorld(e.clientX, e.clientY, false);
+      const hudPos = {
+        x: clamp(world.x, -(r + pad - 2), r + pad - 2),
+        y: clamp(world.y, -(r + pad - 2), r + pad - 2),
+      };
+
+      if (ann.kind === 'text' && dragState.mode === 'text_size') {
+        const dist = Math.hypot(world.x - ann.x, world.y - ann.y);
+        const scale = dragState.startDist > 0.2 ? dist / dragState.startDist : 1;
+        const nextSize = clamp(Math.round(dragState.startFontSize * scale), 8, 80);
+        onUpdateAnnotation(ann.id, { fontSize: nextSize });
+        setDragHud({ ...hudPos, text: `サイズ ${nextSize}` });
+      } else if (ann.kind === 'shape') {
+        // Transform world delta into annotation's local (unrotated) coordinate frame
+        const dx = world.x - ann.x;
+        const dy = world.y - ann.y;
+        const rad = (-ann.rotation * Math.PI) / 180;
+        const localX = dx * Math.cos(rad) - dy * Math.sin(rad);
+        const localY = dx * Math.sin(rad) + dy * Math.cos(rad);
+        const maxDim = r * 2.5;
+
+        if (dragState.mode === 'width') {
+          const width = clamp(snapDistance(Math.abs(localX) * 2, e.shiftKey), 0.8, maxDim);
+          onUpdateAnnotation(ann.id, { width });
+          setDragHud({ ...hudPos, text: `幅 ${width.toFixed(1)}m` });
+        } else if (dragState.mode === 'height') {
+          const height = clamp(snapDistance(Math.abs(localY) * 2, e.shiftKey), 0.8, maxDim);
+          onUpdateAnnotation(ann.id, { height });
+          setDragHud({
+            ...hudPos,
+            text:
+              ann.shape === 'arrow' || ann.shape === 'line'
+                ? `長さ ${height.toFixed(1)}m`
+                : `高さ ${height.toFixed(1)}m`,
+          });
+        } else {
+          let width = clamp(snapDistance(Math.abs(localX) * 2, e.shiftKey), 0.8, maxDim);
+          let height = clamp(snapDistance(Math.abs(localY) * 2, e.shiftKey), 0.8, maxDim);
+          if (e.shiftKey) {
+            const unified = clamp(Math.max(width, height), 0.8, maxDim);
+            width = unified;
+            height = unified;
+          }
+          onUpdateAnnotation(ann.id, { width, height });
+          setDragHud({ ...hudPos, text: `${width.toFixed(1)} × ${height.toFixed(1)}m` });
         }
       }
     }
@@ -1992,15 +2079,482 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
     }
   };
 
+  const renderAnnotations = () => {
+    const list = (plan.annotations ?? []).filter((a) => isAnnotationVisibleAt(a, frame.time));
+    if (list.length === 0) return null;
+
+    return (
+      <g>
+        {list.map((ann) => {
+          const isSelected = mode === 'edit' && selection?.kind === 'annotation' && selection.id === ann.id;
+          const opacity = ann.opacity ?? 1;
+
+          const handlePointerDown = (e: React.PointerEvent) => {
+            if (mode !== 'edit' || e.button !== 0 || placementTool !== null) return;
+            e.stopPropagation();
+            const world = clientToWorld(e.clientX, e.clientY, false);
+            capturePointer(e.pointerId);
+            onSelect({ kind: 'annotation', id: ann.id });
+            setDragState({
+              kind: 'annotation',
+              id: ann.id,
+              offsetX: world.x - ann.x,
+              offsetY: world.y - ann.y,
+            });
+          };
+
+          if (ann.kind === 'shape') {
+            const w = Math.max(0.8, ann.width);
+            const h = Math.max(0.8, ann.height);
+            const hw = w / 2;
+            const hh = h / 2;
+            const strokeW = Math.max(0.12, ann.strokeWidth ?? 0.35);
+            const fillColor = ann.fillColor ?? ann.color;
+            const fillOpacity = ann.fillOpacity ?? 0.18;
+            const dash = ann.dashed ? `${strokeW * 2.4} ${strokeW * 1.8}` : undefined;
+
+            let shapeEl: React.ReactNode = null;
+            switch (ann.shape) {
+              case 'circle':
+                shapeEl = (
+                  <ellipse
+                    cx={0}
+                    cy={0}
+                    rx={hw}
+                    ry={hh}
+                    fill={fillColor}
+                    fillOpacity={fillOpacity}
+                    stroke={ann.color}
+                    strokeWidth={strokeW}
+                    strokeDasharray={dash}
+                  />
+                );
+                break;
+              case 'square':
+                shapeEl = (
+                  <rect
+                    x={-hw}
+                    y={-hh}
+                    width={w}
+                    height={h}
+                    rx={0.25}
+                    fill={fillColor}
+                    fillOpacity={fillOpacity}
+                    stroke={ann.color}
+                    strokeWidth={strokeW}
+                    strokeDasharray={dash}
+                  />
+                );
+                break;
+              case 'triangle':
+                shapeEl = (
+                  <polygon
+                    points={`0,${-hh} ${hw},${hh} ${-hw},${hh}`}
+                    fill={fillColor}
+                    fillOpacity={fillOpacity}
+                    stroke={ann.color}
+                    strokeWidth={strokeW}
+                    strokeLinejoin="round"
+                    strokeDasharray={dash}
+                  />
+                );
+                break;
+              case 'diamond':
+                shapeEl = (
+                  <polygon
+                    points={`0,${-hh} ${hw},0 0,${hh} ${-hw},0`}
+                    fill={fillColor}
+                    fillOpacity={fillOpacity}
+                    stroke={ann.color}
+                    strokeWidth={strokeW}
+                    strokeLinejoin="round"
+                    strokeDasharray={dash}
+                  />
+                );
+                break;
+              case 'cross':
+                shapeEl = (
+                  <g>
+                    <rect
+                      x={-hw}
+                      y={-hh}
+                      width={w}
+                      height={h}
+                      fill="transparent"
+                    />
+                    <line
+                      x1={-hw}
+                      y1={-hh}
+                      x2={hw}
+                      y2={hh}
+                      stroke={ann.color}
+                      strokeWidth={Math.max(0.3, strokeW * 1.4)}
+                      strokeLinecap="round"
+                      strokeDasharray={dash}
+                    />
+                    <line
+                      x1={hw}
+                      y1={-hh}
+                      x2={-hw}
+                      y2={hh}
+                      stroke={ann.color}
+                      strokeWidth={Math.max(0.3, strokeW * 1.4)}
+                      strokeLinecap="round"
+                      strokeDasharray={dash}
+                    />
+                  </g>
+                );
+                break;
+              case 'line':
+                shapeEl = (
+                  <g>
+                    <line
+                      x1={0}
+                      y1={hh}
+                      x2={0}
+                      y2={-hh}
+                      stroke="transparent"
+                      strokeWidth={Math.max(1.4, strokeW * 3)}
+                    />
+                    <line
+                      x1={0}
+                      y1={hh}
+                      x2={0}
+                      y2={-hh}
+                      stroke={ann.color}
+                      strokeWidth={strokeW}
+                      strokeLinecap="round"
+                      strokeDasharray={dash}
+                    />
+                  </g>
+                );
+                break;
+              case 'arrow': {
+                const headLen = Math.min(h * 0.45, Math.max(w * 0.85, 1.3));
+                const headHalfW = Math.max(0.55, hw);
+                const shaftHalfW = Math.max(0.16, Math.min(headHalfW * 0.44, w * 0.2));
+                const neckY = -hh + headLen;
+                const pts = [
+                  `0,${-hh}`,
+                  `${headHalfW},${neckY}`,
+                  `${shaftHalfW},${neckY}`,
+                  `${shaftHalfW},${hh}`,
+                  `${-shaftHalfW},${hh}`,
+                  `${-shaftHalfW},${neckY}`,
+                  `${-headHalfW},${neckY}`,
+                ].join(' ');
+                shapeEl = (
+                  <polygon
+                    points={pts}
+                    fill={fillColor}
+                    fillOpacity={fillOpacity}
+                    stroke={ann.color}
+                    strokeWidth={strokeW * 0.75}
+                    strokeLinejoin="round"
+                    strokeDasharray={dash}
+                  />
+                );
+                break;
+              }
+            }
+
+            return (
+              <g
+                key={ann.id}
+                transform={`translate(${ann.x}, ${ann.y}) rotate(${ann.rotation})`}
+                opacity={opacity}
+                style={{
+                  cursor: mode === 'edit' && placementTool === null ? 'move' : 'default',
+                  pointerEvents: mode === 'edit' ? 'auto' : 'none',
+                }}
+                onPointerDown={handlePointerDown}
+              >
+                {shapeEl}
+                {isSelected && (
+                  <rect
+                    x={-hw - 0.3}
+                    y={-hh - 0.3}
+                    width={w + 0.6}
+                    height={h + 0.6}
+                    fill="none"
+                    stroke="#38bdf8"
+                    strokeWidth={0.14}
+                    strokeDasharray="0.45 0.35"
+                    style={{ pointerEvents: 'none' }}
+                  />
+                )}
+              </g>
+            );
+          }
+
+          // Text annotation
+          const box = estimateTextBox(ann);
+          const hw = box.width / 2;
+          const hh = box.height / 2;
+          const bgOpacity = ann.backgroundOpacity ?? 0;
+
+          return (
+            <g
+              key={ann.id}
+              transform={`translate(${ann.x}, ${ann.y}) rotate(${ann.rotation})`}
+              opacity={opacity}
+              style={{
+                cursor: mode === 'edit' && placementTool === null ? 'move' : 'default',
+                pointerEvents: mode === 'edit' ? 'auto' : 'none',
+              }}
+              onPointerDown={handlePointerDown}
+            >
+              <rect
+                x={-hw}
+                y={-hh}
+                width={box.width}
+                height={box.height}
+                rx={0.45}
+                fill={ann.backgroundColor ?? '#0f172a'}
+                fillOpacity={bgOpacity}
+                stroke={isSelected ? '#38bdf8' : 'none'}
+                strokeWidth={isSelected ? 0.16 : 0}
+                strokeDasharray={isSelected ? '0.45 0.35' : undefined}
+              />
+              {box.lines.map((line, idx) => {
+                const offsetY = (idx - (box.lines.length - 1) / 2) * box.lineHeight;
+                return (
+                  <text
+                    key={idx}
+                    x={0}
+                    y={offsetY}
+                    textAnchor="middle"
+                    dominantBaseline="central"
+                    fontFamily={ann.fontFamily}
+                    fontSize={box.svgFontSize}
+                    fontWeight={ann.fontWeight ?? 'bold'}
+                    fill={ann.color}
+                    stroke={bgOpacity < 0.3 ? '#020617' : 'none'}
+                    strokeWidth={bgOpacity < 0.3 ? box.svgFontSize * 0.14 : 0}
+                    paintOrder="stroke"
+                    style={{ pointerEvents: 'none', userSelect: 'none' }}
+                  >
+                    {line}
+                  </text>
+                );
+              })}
+            </g>
+          );
+        })}
+      </g>
+    );
+  };
+
+  const renderSelectedAnnotationHandles = () => {
+    if (mode !== 'edit' || selection?.kind !== 'annotation') return null;
+    const ann = (plan.annotations ?? []).find((a) => a.id === selection.id);
+    if (!ann || !isAnnotationVisibleAt(ann, frame.time)) return null;
+
+    const toWorld = (lx: number, ly: number) => {
+      const rad = (ann.rotation * Math.PI) / 180;
+      return {
+        x: ann.x + lx * Math.cos(rad) - ly * Math.sin(rad),
+        y: ann.y + lx * Math.sin(rad) + ly * Math.cos(rad),
+      };
+    };
+
+    const startRotate = (e: React.PointerEvent) => {
+      if (e.button !== 0) return;
+      e.stopPropagation();
+      capturePointer(e.pointerId);
+      setDragState({ kind: 'annotation_rotate', id: ann.id });
+    };
+
+    const startResize = (
+      e: React.PointerEvent,
+      resizeMode: 'corner' | 'width' | 'height' | 'text_size'
+    ) => {
+      if (e.button !== 0) return;
+      e.stopPropagation();
+      capturePointer(e.pointerId);
+      const world = clientToWorld(e.clientX, e.clientY, false);
+      setDragState({
+        kind: 'annotation_resize',
+        id: ann.id,
+        mode: resizeMode,
+        startDist: Math.hypot(world.x - ann.x, world.y - ann.y),
+        startFontSize: ann.kind === 'text' ? ann.fontSize : 18,
+      });
+    };
+
+    const renderHandleBox = (
+      key: string,
+      pt: { x: number; y: number },
+      resizeMode: 'corner' | 'width' | 'height' | 'text_size',
+      title: string,
+      variant: 'primary' | 'secondary' = 'primary'
+    ) => (
+      <g
+        key={key}
+        transform={`translate(${pt.x}, ${pt.y})`}
+        style={{ cursor: 'pointer' }}
+        onPointerDown={(e) => startResize(e, resizeMode)}
+      >
+        <title>{title}</title>
+        <circle r={1.25} fill="transparent" />
+        {variant === 'primary' ? (
+          <rect
+            x={-0.55}
+            y={-0.55}
+            width={1.1}
+            height={1.1}
+            rx={0.22}
+            fill="#f8fafc"
+            stroke="#0284c7"
+            strokeWidth={0.22}
+          />
+        ) : (
+          <rect
+            x={-0.5}
+            y={-0.5}
+            width={1.0}
+            height={1.0}
+            rx={0.18}
+            transform="rotate(45)"
+            fill="#fef3c7"
+            stroke="#d97706"
+            strokeWidth={0.22}
+          />
+        )}
+      </g>
+    );
+
+    const hw = ann.kind === 'shape' ? Math.max(0.8, ann.width) / 2 : estimateTextBox(ann).width / 2;
+    const hh = ann.kind === 'shape' ? Math.max(0.8, ann.height) / 2 : estimateTextBox(ann).height / 2;
+    const topCenter = toWorld(0, -hh);
+    const rotPt = toWorld(0, -hh - 2.0);
+
+    return (
+      <g>
+        {/* Rotation stem & handle */}
+        <line
+          x1={topCenter.x}
+          y1={topCenter.y}
+          x2={rotPt.x}
+          y2={rotPt.y}
+          stroke="#38bdf8"
+          strokeWidth={0.14}
+          strokeDasharray="0.4 0.3"
+          style={{ pointerEvents: 'none' }}
+        />
+        <g
+          transform={`translate(${rotPt.x}, ${rotPt.y})`}
+          style={{ cursor: 'crosshair' }}
+          onPointerDown={startRotate}
+        >
+          <title>ドラッグして回転 (Shiftで1°刻み)</title>
+          <circle r={1.3} fill="transparent" />
+          <circle r={0.62} fill="#0ea5e9" stroke="#f8fafc" strokeWidth={0.2} />
+          <circle r={0.18} fill="#f8fafc" />
+        </g>
+
+        {ann.kind === 'shape' ? (
+          ann.shape === 'arrow' || ann.shape === 'line' ? (
+            <>
+              {renderHandleBox(
+                'ann-h-top',
+                toWorld(0, -hh),
+                'height',
+                'ドラッグして長さを変更 (Shiftで0.5m刻み)',
+                'primary'
+              )}
+              {renderHandleBox(
+                'ann-h-bot',
+                toWorld(0, hh),
+                'height',
+                'ドラッグして長さを変更 (Shiftで0.5m刻み)',
+                'primary'
+              )}
+              {ann.shape === 'arrow' && (
+                <>
+                  {renderHandleBox(
+                    'ann-w-r',
+                    toWorld(hw, 0),
+                    'width',
+                    'ドラッグして幅を変更 (Shiftで0.5m刻み)',
+                    'secondary'
+                  )}
+                  {renderHandleBox(
+                    'ann-w-l',
+                    toWorld(-hw, 0),
+                    'width',
+                    'ドラッグして幅を変更 (Shiftで0.5m刻み)',
+                    'secondary'
+                  )}
+                </>
+              )}
+            </>
+          ) : (
+            <>
+              {[
+                { key: 'tl', lx: -hw, ly: -hh },
+                { key: 'tr', lx: hw, ly: -hh },
+                { key: 'br', lx: hw, ly: hh },
+                { key: 'bl', lx: -hw, ly: hh },
+              ].map((c) =>
+                renderHandleBox(
+                  `ann-c-${c.key}`,
+                  toWorld(c.lx, c.ly),
+                  'corner',
+                  'ドラッグしてサイズ変更 (Shiftで縦横1:1)',
+                  'primary'
+                )
+              )}
+              {renderHandleBox(
+                'ann-w-r',
+                toWorld(hw, 0),
+                'width',
+                'ドラッグして幅を変更 (Shiftで0.5m刻み)',
+                'secondary'
+              )}
+              {renderHandleBox(
+                'ann-h-b',
+                toWorld(0, hh),
+                'height',
+                'ドラッグして高さを変更 (Shiftで0.5m刻み)',
+                'secondary'
+              )}
+            </>
+          )
+        ) : (
+          <>
+            {renderHandleBox(
+              'ann-txt-br',
+              toWorld(hw, hh),
+              'text_size',
+              'ドラッグしてフォントサイズを変更',
+              'primary'
+            )}
+            {renderHandleBox(
+              'ann-txt-tr',
+              toWorld(hw, -hh),
+              'text_size',
+              'ドラッグしてフォントサイズを変更',
+              'primary'
+            )}
+          </>
+        )}
+      </g>
+    );
+  };
+
   const bossActors = Object.values(frame.actors).filter((a) => a.visible && a.def.kind === 'boss');
   const playerActors = Object.values(frame.actors).filter((a) => a.visible && a.def.kind === 'player');
 
   const isPanning = dragState?.kind === 'pan' && dragState.moved;
-  const svgCursorClass = isPanning
-    ? 'cursor-grabbing'
-    : mode === 'view' || viewport.zoom > 1.01
-      ? 'cursor-grab'
-      : 'cursor-default';
+  const svgCursorClass =
+    mode === 'edit' && placementTool !== null
+      ? 'cursor-crosshair'
+      : isPanning
+        ? 'cursor-grabbing'
+        : mode === 'view' || viewport.zoom > 1.01
+          ? 'cursor-grab'
+          : 'cursor-default';
 
   return (
     <svg
@@ -2008,6 +2562,16 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
       viewBox={`${vbMinX} ${vbMinY} ${vbWidth} ${vbHeight}`}
       preserveAspectRatio="xMidYMid meet"
       className={`h-full w-full select-none touch-none ${svgCursorClass}`}
+      onPointerDownCapture={(e) => {
+        if (mode === 'edit' && placementTool !== null && e.button === 0) {
+          e.stopPropagation();
+          const world = clientToWorld(e.clientX, e.clientY, false);
+          const limit = r + pad - 0.5;
+          const x = clamp(round1(world.x), -limit, limit);
+          const y = clamp(round1(world.y), -limit, limit);
+          onPlaceAnnotation(x, y, placementTool);
+        }
+      }}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
       onPointerCancel={handlePointerUp}
@@ -2212,8 +2776,14 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
       {/* Players Layer */}
       <g>{playerActors.map(renderPlayer)}</g>
 
+      {/* Shapes & Text Annotations Layer */}
+      {renderAnnotations()}
+
       {/* Selected Mechanic Interactive Handles (Top-most, Unclipped) */}
       {renderSelectedMechanicHandles()}
+
+      {/* Selected Annotation Interactive Handles */}
+      {renderSelectedAnnotationHandles()}
 
       {/* Live Drag Value HUD */}
       {dragHud && (

@@ -11,8 +11,10 @@ import {
   Map,
   Plus,
   Scissors,
+  Shapes,
   Sparkles,
   Trash2,
+  Type,
   Upload,
   Users,
 } from 'lucide-react';
@@ -21,7 +23,9 @@ import { validateStrategyJson } from '../engine/validation';
 import {
   ActorDefinition,
   ActorRole,
+  AnnotationShapeKind,
   ArenaPattern,
+  CanvasAnnotation,
   EasingType,
   FieldMarker,
   getActorColor,
@@ -30,17 +34,27 @@ import {
   StrategyPlan,
   TimelineStep,
 } from '../types/strategy';
+import {
+  ANNOTATION_COLOR_PRESETS,
+  ANNOTATION_FONT_OPTIONS,
+  ANNOTATION_SHAPE_OPTIONS,
+  createDefaultShapeAnnotation,
+  createDefaultTextAnnotation,
+  PlacementTool,
+} from '../utils/annotations';
 import { polarToCartesian } from '../utils/svgGeometry';
 import { SelectionTarget } from './ArenaCanvas';
 
-type EditTab = 'step' | 'actors' | 'mechanics' | 'arena' | 'json';
+type EditTab = 'step' | 'actors' | 'mechanics' | 'annotations' | 'arena' | 'json';
 
 interface EditSidebarProps {
   plan: StrategyPlan;
   currentTime: number;
   activeStep: TimelineStep | null;
   selection: SelectionTarget;
+  placementTool: PlacementTool;
   onSelect: (target: SelectionTarget) => void;
+  onChangePlacementTool: (tool: PlacementTool) => void;
   onSeek: (time: number) => void;
   onUpdatePlan: (next: StrategyPlan) => void;
   onExportJson: () => void;
@@ -358,7 +372,9 @@ export const EditSidebar: React.FC<EditSidebarProps> = ({
   currentTime,
   activeStep,
   selection,
+  placementTool,
   onSelect,
+  onChangePlacementTool,
   onSeek,
   onUpdatePlan,
   onExportJson,
@@ -380,16 +396,23 @@ export const EditSidebar: React.FC<EditSidebarProps> = ({
     setJsonErrors([]);
   }, [plan]);
 
-  // Auto-switch to mechanics tab when user clicks a mechanic on canvas
+  // Auto-switch to mechanics/annotations/arena tab when user clicks an item on canvas
   useEffect(() => {
     if (selection?.kind === 'mechanic') {
       setTab('mechanics');
+    } else if (selection?.kind === 'annotation') {
+      setTab('annotations');
     } else if (selection?.kind === 'marker') {
       setTab('arena');
     }
   }, [selection]);
 
   const sortedSteps = getSortedSteps(plan.steps);
+  const annotations = plan.annotations ?? [];
+  const selectedAnnotation =
+    selection?.kind === 'annotation'
+      ? annotations.find((a) => a.id === selection.id) ?? null
+      : null;
   const selectedMechanicIds = selection?.kind === 'mechanic' ? selection.ids : [];
   const selectedMechanics =
     selectedMechanicIds.length > 0
@@ -502,6 +525,42 @@ export const EditSidebar: React.FC<EditSidebarProps> = ({
     }
   };
 
+  const updateAnnotation = (annId: string, patch: Partial<CanvasAnnotation>) => {
+    onUpdatePlan({
+      ...plan,
+      annotations: annotations.map((a) =>
+        a.id === annId ? ({ ...a, ...patch } as CanvasAnnotation) : a
+      ),
+    });
+  };
+
+  const deleteAnnotation = (annId: string) => {
+    onUpdatePlan({
+      ...plan,
+      annotations: annotations.filter((a) => a.id !== annId),
+    });
+    if (selection?.kind === 'annotation' && selection.id === annId) {
+      onSelect(null);
+    }
+  };
+
+  const duplicateAnnotation = (ann: CanvasAnnotation) => {
+    const limit = plan.arena.radius + plan.arena.radius * 0.42 - 1;
+    const clampCoord = (v: number) =>
+      Math.max(-limit, Math.min(limit, Math.round(v * 10) / 10));
+    const dup: CanvasAnnotation = {
+      ...(JSON.parse(JSON.stringify(ann)) as CanvasAnnotation),
+      id: `${ann.kind}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+      x: clampCoord(ann.x + 1.5),
+      y: clampCoord(ann.y + 1.5),
+    };
+    onUpdatePlan({
+      ...plan,
+      annotations: [...annotations, dup],
+    });
+    onSelect({ kind: 'annotation', id: dup.id });
+  };
+
   const handleApplyJson = () => {
     const res = validateStrategyJson(jsonText);
     if (!res.valid || !res.plan) {
@@ -542,12 +601,13 @@ export const EditSidebar: React.FC<EditSidebarProps> = ({
   return (
     <aside className="flex h-full w-80 shrink-0 flex-col border-l border-slate-800 bg-slate-900/90 xl:w-96">
       {/* Tabs */}
-      <div className="grid grid-cols-5 border-b border-slate-800 bg-slate-950/70 p-1">
+      <div className="grid grid-cols-6 border-b border-slate-800 bg-slate-950/70 p-1">
         {(
           [
             { id: 'step', label: 'ステップ', icon: Layers },
             { id: 'actors', label: 'キャラ', icon: Users },
             { id: 'mechanics', label: 'ギミック', icon: Sparkles },
+            { id: 'annotations', label: '図形', icon: Shapes },
             { id: 'arena', label: '場設定', icon: Map },
             { id: 'json', label: 'JSON', icon: Code2 },
           ] as const
@@ -1711,6 +1771,584 @@ export const EditSidebar: React.FC<EditSidebarProps> = ({
                   );
                 })}
               </div>
+            </div>
+          </div>
+        )}
+
+        {/* === ANNOTATIONS TAB === */}
+        {tab === 'annotations' && (
+          <div className="space-y-4">
+            <div className="space-y-2.5 rounded-lg border border-slate-800 bg-slate-950/60 p-3">
+              <div className="flex items-center justify-between">
+                <span className="font-bold text-amber-300">シェイプ・テキスト配置</span>
+                {placementTool && (
+                  <button
+                    type="button"
+                    onClick={() => onChangePlacementTool(null)}
+                    className="rounded border border-amber-400/50 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-200 hover:bg-amber-500/25"
+                  >
+                    配置モード解除
+                  </button>
+                )}
+              </div>
+              <div className="text-[11px] text-slate-400">
+                種類を選んでキャンバス上の任意の位置をクリックして配置できます。配置後はドラッグで移動・ハンドルでサイズ変更・回転が可能です。
+              </div>
+
+              <div className="grid grid-cols-4 gap-1.5">
+                {ANNOTATION_SHAPE_OPTIONS.map((opt) => {
+                  const isActive =
+                    placementTool?.kind === 'shape' && placementTool.shape === opt.shape;
+                  return (
+                    <button
+                      key={opt.shape}
+                      type="button"
+                      onClick={() =>
+                        onChangePlacementTool(
+                          isActive ? null : { kind: 'shape', shape: opt.shape }
+                        )
+                      }
+                      className={`flex flex-col items-center justify-center rounded border px-1.5 py-1.5 text-[11px] font-semibold transition ${
+                        isActive
+                          ? 'border-amber-400 bg-amber-500/25 text-amber-200 shadow'
+                          : 'border-slate-700 bg-slate-900 text-slate-200 hover:border-sky-400/60 hover:bg-slate-800'
+                      }`}
+                    >
+                      <span className="text-sm leading-none">{opt.shortLabel}</span>
+                      <span className="mt-0.5 text-[9px] text-slate-400">
+                        {opt.label.split(' ')[0]}
+                      </span>
+                    </button>
+                  );
+                })}
+                <button
+                  type="button"
+                  onClick={() =>
+                    onChangePlacementTool(placementTool?.kind === 'text' ? null : { kind: 'text' })
+                  }
+                  className={`flex flex-col items-center justify-center rounded border px-1.5 py-1.5 text-[11px] font-semibold transition ${
+                    placementTool?.kind === 'text'
+                      ? 'border-amber-400 bg-amber-500/25 text-amber-200 shadow'
+                      : 'border-slate-700 bg-slate-900 text-slate-200 hover:border-sky-400/60 hover:bg-slate-800'
+                  }`}
+                >
+                  <Type className="h-3.5 w-3.5" />
+                  <span className="mt-0.5 text-[9px] text-slate-400">テキスト</span>
+                </button>
+              </div>
+
+              <div className="flex gap-1.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const shape =
+                      placementTool?.kind === 'shape' ? placementTool.shape : 'arrow';
+                    const created = createDefaultShapeAnnotation(shape, 0, 0);
+                    onUpdatePlan({ ...plan, annotations: [...annotations, created] });
+                    onSelect({ kind: 'annotation', id: created.id });
+                    onChangePlacementTool(null);
+                  }}
+                  className="flex flex-1 items-center justify-center gap-1 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[10px] text-slate-300 hover:bg-slate-800 hover:text-white"
+                >
+                  <Plus className="h-3 w-3" />
+                  中央にシェイプ追加
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const created = createDefaultTextAnnotation(0, 0);
+                    onUpdatePlan({ ...plan, annotations: [...annotations, created] });
+                    onSelect({ kind: 'annotation', id: created.id });
+                    onChangePlacementTool(null);
+                  }}
+                  className="flex flex-1 items-center justify-center gap-1 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[10px] text-slate-300 hover:bg-slate-800 hover:text-white"
+                >
+                  <Plus className="h-3 w-3" />
+                  中央にテキスト追加
+                </button>
+              </div>
+            </div>
+
+            {selectedAnnotation && (
+              <div className="space-y-3 rounded-lg border border-sky-500/40 bg-slate-950/80 p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-sky-300">
+                    {selectedAnnotation.kind === 'text' ? '選択中テキスト' : '選択中シェイプ'}
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => duplicateAnnotation(selectedAnnotation)}
+                      title="複製"
+                      className="rounded border border-slate-700 bg-slate-800 p-1 text-slate-300 hover:bg-slate-700 hover:text-white"
+                    >
+                      <Copy className="h-3 w-3" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => deleteAnnotation(selectedAnnotation.id)}
+                      title="削除 (Delete)"
+                      className="rounded border border-rose-500/40 bg-rose-500/15 p-1 text-rose-300 hover:bg-rose-500/25"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Shape-specific controls */}
+                {selectedAnnotation.kind === 'shape' && (
+                  <>
+                    <div>
+                      <label className="mb-1 block text-[10px] text-slate-400">図形タイプ</label>
+                      <select
+                        value={selectedAnnotation.shape}
+                        onChange={(e) =>
+                          updateAnnotation(selectedAnnotation.id, {
+                            shape: e.target.value as AnnotationShapeKind,
+                          })
+                        }
+                        className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-white focus:border-amber-400 focus:outline-none"
+                      >
+                        {ANNOTATION_SHAPE_OPTIONS.map((opt) => (
+                          <option key={opt.shape} value={opt.shape}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <NumberSliderInput
+                        label="幅 (m)"
+                        value={selectedAnnotation.width}
+                        min={0.8}
+                        max={Math.max(24, plan.arena.radius * 1.5)}
+                        step={0.2}
+                        inputMin={0.8}
+                        onChange={(v) =>
+                          updateAnnotation(selectedAnnotation.id, {
+                            width: Math.max(0.8, Math.round(v * 10) / 10),
+                          })
+                        }
+                      />
+                      <NumberSliderInput
+                        label={
+                          selectedAnnotation.shape === 'arrow' ||
+                          selectedAnnotation.shape === 'line'
+                            ? '長さ (m)'
+                            : '高さ (m)'
+                        }
+                        value={selectedAnnotation.height}
+                        min={0.8}
+                        max={Math.max(30, plan.arena.radius * 2)}
+                        step={0.2}
+                        inputMin={0.8}
+                        onChange={(v) =>
+                          updateAnnotation(selectedAnnotation.id, {
+                            height: Math.max(0.8, Math.round(v * 10) / 10),
+                          })
+                        }
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <NumberSliderInput
+                        label="線幅 (m)"
+                        value={selectedAnnotation.strokeWidth ?? 0.35}
+                        min={0.12}
+                        max={1.5}
+                        step={0.05}
+                        inputMin={0.12}
+                        onChange={(v) =>
+                          updateAnnotation(selectedAnnotation.id, {
+                            strokeWidth: Math.max(0.12, Math.round(v * 100) / 100),
+                          })
+                        }
+                      />
+                      <NumberSliderInput
+                        label="塗り不透明度"
+                        value={Math.round((selectedAnnotation.fillOpacity ?? 0.18) * 100)}
+                        min={0}
+                        max={100}
+                        step={5}
+                        inputMin={0}
+                        inputMax={100}
+                        onChange={(v) =>
+                          updateAnnotation(selectedAnnotation.id, {
+                            fillOpacity: Math.max(0, Math.min(1, v / 100)),
+                          })
+                        }
+                      />
+                    </div>
+
+                    <label className="flex cursor-pointer items-center gap-2 text-[11px] text-slate-300">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(selectedAnnotation.dashed)}
+                        onChange={(e) =>
+                          updateAnnotation(selectedAnnotation.id, { dashed: e.target.checked })
+                        }
+                        className="accent-amber-400"
+                      />
+                      破線で表示
+                    </label>
+                  </>
+                )}
+
+                {/* Text-specific controls */}
+                {selectedAnnotation.kind === 'text' && (
+                  <>
+                    <div>
+                      <label className="mb-1 block text-[10px] text-slate-400">
+                        テキスト内容（改行可）
+                      </label>
+                      <textarea
+                        rows={2}
+                        value={selectedAnnotation.text}
+                        onChange={(e) =>
+                          updateAnnotation(selectedAnnotation.id, { text: e.target.value })
+                        }
+                        className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs text-white focus:border-amber-400 focus:outline-none"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="mb-1 block text-[10px] text-slate-400">フォント</label>
+                      <select
+                        value={selectedAnnotation.fontFamily}
+                        onChange={(e) =>
+                          updateAnnotation(selectedAnnotation.id, { fontFamily: e.target.value })
+                        }
+                        className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-white focus:border-amber-400 focus:outline-none"
+                      >
+                        {ANNOTATION_FONT_OPTIONS.map((f) => (
+                          <option key={f.label} value={f.value}>
+                            {f.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="grid grid-cols-2 items-end gap-2.5">
+                      <NumberSliderInput
+                        label="フォントサイズ"
+                        value={selectedAnnotation.fontSize}
+                        min={8}
+                        max={80}
+                        step={1}
+                        inputMin={8}
+                        inputMax={80}
+                        onChange={(v) =>
+                          updateAnnotation(selectedAnnotation.id, {
+                            fontSize: Math.max(8, Math.min(80, Math.round(v))),
+                          })
+                        }
+                      />
+                      <div>
+                        <label className="mb-1 block text-[10px] text-slate-400">太さ</label>
+                        <div className="grid grid-cols-2 gap-1">
+                          {(['normal', 'bold'] as const).map((w) => (
+                            <button
+                              key={w}
+                              type="button"
+                              onClick={() =>
+                                updateAnnotation(selectedAnnotation.id, { fontWeight: w })
+                              }
+                              className={`rounded border py-1 text-[11px] transition ${
+                                (selectedAnnotation.fontWeight ?? 'bold') === w
+                                  ? 'border-amber-400 bg-amber-500/20 font-bold text-amber-200'
+                                  : 'border-slate-700 bg-slate-900 text-slate-400 hover:text-white'
+                              }`}
+                            >
+                              {w === 'bold' ? '太字' : '標準'}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 items-end gap-2.5">
+                      <div>
+                        <label className="mb-1 block text-[10px] text-slate-400">背景色</label>
+                        <input
+                          type="color"
+                          value={selectedAnnotation.backgroundColor ?? '#0f172a'}
+                          onChange={(e) =>
+                            updateAnnotation(selectedAnnotation.id, {
+                              backgroundColor: e.target.value,
+                            })
+                          }
+                          className="h-7 w-full cursor-pointer rounded border border-slate-700 bg-slate-900 p-0.5"
+                        />
+                      </div>
+                      <NumberSliderInput
+                        label="背景不透明度"
+                        value={Math.round((selectedAnnotation.backgroundOpacity ?? 0.72) * 100)}
+                        min={0}
+                        max={100}
+                        step={5}
+                        inputMin={0}
+                        inputMax={100}
+                        onChange={(v) =>
+                          updateAnnotation(selectedAnnotation.id, {
+                            backgroundOpacity: Math.max(0, Math.min(1, v / 100)),
+                          })
+                        }
+                      />
+                    </div>
+                  </>
+                )}
+
+                {/* Common Color Swatches */}
+                <div>
+                  <div className="mb-1 flex items-center justify-between">
+                    <label className="text-[10px] text-slate-400">
+                      {selectedAnnotation.kind === 'text' ? '文字色' : '色'}
+                    </label>
+                    <input
+                      type="color"
+                      value={selectedAnnotation.color}
+                      onChange={(e) => {
+                        const c = e.target.value;
+                        if (selectedAnnotation.kind === 'shape') {
+                          updateAnnotation(selectedAnnotation.id, { color: c, fillColor: c });
+                        } else {
+                          updateAnnotation(selectedAnnotation.id, { color: c });
+                        }
+                      }}
+                      className="h-5 w-10 cursor-pointer rounded border border-slate-700 bg-slate-900"
+                    />
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {ANNOTATION_COLOR_PRESETS.map((c) => (
+                      <button
+                        key={c}
+                        type="button"
+                        onClick={() => {
+                          if (selectedAnnotation.kind === 'shape') {
+                            updateAnnotation(selectedAnnotation.id, { color: c, fillColor: c });
+                          } else {
+                            updateAnnotation(selectedAnnotation.id, { color: c });
+                          }
+                        }}
+                        style={{ backgroundColor: c }}
+                        className={`h-5 w-5 rounded-full border-2 transition ${
+                          selectedAnnotation.color.toLowerCase() === c.toLowerCase()
+                            ? 'scale-110 border-white'
+                            : 'border-slate-700 hover:scale-105'
+                        }`}
+                      />
+                    ))}
+                  </div>
+                </div>
+
+                {/* Position & Rotation */}
+                <div className="grid grid-cols-2 gap-2.5 border-t border-slate-800 pt-2.5">
+                  <NumberSliderInput
+                    label="X (m)"
+                    value={selectedAnnotation.x}
+                    min={-plan.arena.radius - 4}
+                    max={plan.arena.radius + 4}
+                    step={0.5}
+                    onChange={(x) =>
+                      updateAnnotation(selectedAnnotation.id, { x: Math.round(x * 10) / 10 })
+                    }
+                  />
+                  <NumberSliderInput
+                    label="Y (m)"
+                    value={selectedAnnotation.y}
+                    min={-plan.arena.radius - 4}
+                    max={plan.arena.radius + 4}
+                    step={0.5}
+                    onChange={(y) =>
+                      updateAnnotation(selectedAnnotation.id, { y: Math.round(y * 10) / 10 })
+                    }
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <NumberSliderInput
+                    label="回転角度 (°)"
+                    value={selectedAnnotation.rotation}
+                    min={0}
+                    max={355}
+                    step={5}
+                    onChange={(raw) =>
+                      updateAnnotation(selectedAnnotation.id, {
+                        rotation: ((Math.round(raw) % 360) + 360) % 360,
+                      })
+                    }
+                  />
+                  <div className="flex gap-1">
+                    {[0, 45, 90, 180, 270].map((deg) => (
+                      <button
+                        key={deg}
+                        type="button"
+                        onClick={() => updateAnnotation(selectedAnnotation.id, { rotation: deg })}
+                        className="flex-1 rounded border border-slate-700 bg-slate-900 py-0.5 font-mono text-[10px] text-slate-300 hover:bg-slate-800 hover:text-white"
+                      >
+                        {deg}°
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <NumberSliderInput
+                  label="全体不透明度 (%)"
+                  value={Math.round((selectedAnnotation.opacity ?? 1) * 100)}
+                  min={10}
+                  max={100}
+                  step={5}
+                  inputMin={10}
+                  inputMax={100}
+                  onChange={(v) =>
+                    updateAnnotation(selectedAnnotation.id, {
+                      opacity: Math.max(0.1, Math.min(1, v / 100)),
+                    })
+                  }
+                />
+
+                {/* Optional Time Range */}
+                <div className="space-y-2 border-t border-slate-800 pt-2.5">
+                  <label className="flex cursor-pointer items-center gap-2 text-[11px] text-slate-300">
+                    <input
+                      type="checkbox"
+                      checked={
+                        selectedAnnotation.startTime !== undefined ||
+                        selectedAnnotation.endTime !== undefined
+                      }
+                      onChange={(e) => {
+                        if (e.target.checked) {
+                          const st = Math.round(currentTime * 10) / 10;
+                          const et = Math.min(
+                            plan.duration,
+                            Math.round((st + 4) * 10) / 10
+                          );
+                          updateAnnotation(selectedAnnotation.id, {
+                            startTime: st,
+                            endTime: Math.max(st + 0.5, et),
+                          });
+                        } else {
+                          updateAnnotation(selectedAnnotation.id, {
+                            startTime: undefined,
+                            endTime: undefined,
+                          });
+                        }
+                      }}
+                      className="accent-amber-400"
+                    />
+                    表示時間帯を制限する
+                  </label>
+                  {(selectedAnnotation.startTime !== undefined ||
+                    selectedAnnotation.endTime !== undefined) && (
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <NumberSliderInput
+                        label="開始 (秒)"
+                        value={selectedAnnotation.startTime ?? 0}
+                        min={0}
+                        max={plan.duration}
+                        step={0.1}
+                        inputMin={0}
+                        onChange={(v) =>
+                          updateAnnotation(selectedAnnotation.id, {
+                            startTime: Math.max(0, Math.round(v * 10) / 10),
+                          })
+                        }
+                      />
+                      <NumberSliderInput
+                        label="終了 (秒)"
+                        value={selectedAnnotation.endTime ?? plan.duration}
+                        min={0}
+                        max={plan.duration}
+                        step={0.1}
+                        inputMin={0}
+                        onChange={(v) =>
+                          updateAnnotation(selectedAnnotation.id, {
+                            endTime: Math.max(0, Math.round(v * 10) / 10),
+                          })
+                        }
+                      />
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* List of all annotations */}
+            <div>
+              <div className="mb-1.5 text-[11px] font-bold text-slate-400">
+                配置済み図形・テキスト ({annotations.length})
+              </div>
+              {annotations.length === 0 ? (
+                <div className="rounded border border-dashed border-slate-800 p-3 text-center text-[11px] text-slate-500">
+                  まだ図形・テキストが配置されていません
+                </div>
+              ) : (
+                <div className="space-y-1">
+                  {annotations.map((ann) => {
+                    const isSel = selection?.kind === 'annotation' && selection.id === ann.id;
+                    const shapeMeta =
+                      ann.kind === 'shape'
+                        ? ANNOTATION_SHAPE_OPTIONS.find((o) => o.shape === ann.shape)
+                        : null;
+                    return (
+                      <div
+                        key={ann.id}
+                        onClick={() => {
+                          onSelect({ kind: 'annotation', id: ann.id });
+                          if (
+                            ann.startTime !== undefined &&
+                            (currentTime < ann.startTime ||
+                              (ann.endTime !== undefined && currentTime > ann.endTime))
+                          ) {
+                            onSeek(ann.startTime);
+                          }
+                        }}
+                        className={`flex cursor-pointer items-center justify-between rounded border px-2 py-1.5 transition ${
+                          isSel
+                            ? 'border-sky-400 bg-sky-500/15 text-white'
+                            : 'border-slate-800 bg-slate-950/60 text-slate-300 hover:bg-slate-800'
+                        }`}
+                      >
+                        <div className="flex min-w-0 flex-1 items-center gap-2">
+                          <span
+                            style={{ color: ann.color }}
+                            className="flex h-5 w-5 shrink-0 items-center justify-center rounded bg-slate-900 text-xs font-bold"
+                          >
+                            {ann.kind === 'text' ? 'T' : shapeMeta?.shortLabel ?? '◇'}
+                          </span>
+                          <div className="min-w-0 flex-1">
+                            <div className="truncate font-medium">
+                              {ann.kind === 'text'
+                                ? ann.text.replace(/\n/g, ' ') || '(空テキスト)'
+                                : shapeMeta?.label ?? ann.shape}
+                            </div>
+                            <div className="font-mono text-[10px] text-slate-400">
+                              ({ann.x.toFixed(1)}, {ann.y.toFixed(1)})
+                              {ann.rotation !== 0 ? ` ${ann.rotation}°` : ''}
+                              {ann.startTime !== undefined || ann.endTime !== undefined
+                                ? ` [${(ann.startTime ?? 0).toFixed(1)}s–${(
+                                    ann.endTime ?? plan.duration
+                                  ).toFixed(1)}s]`
+                                : ''}
+                            </div>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            deleteAnnotation(ann.id);
+                          }}
+                          className="ml-2 rounded p-1 text-slate-500 hover:bg-rose-500/20 hover:text-rose-400"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           </div>
         )}

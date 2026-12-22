@@ -195,6 +195,50 @@ export type MechanicEvent =
   | DebuffMechanic
   | HeadMarkerMechanic;
 
+export type AnnotationShapeKind =
+  | 'circle'
+  | 'triangle'
+  | 'square'
+  | 'arrow'
+  | 'line'
+  | 'diamond'
+  | 'cross';
+
+export interface BaseAnnotation {
+  id: string;
+  kind: 'shape' | 'text';
+  x: number;
+  y: number;
+  rotation: number; // degrees clockwise, 0 = upright / north
+  color: string;
+  opacity?: number; // 0..1
+  startTime?: number; // optional visibility start (seconds)
+  endTime?: number; // optional visibility end (seconds)
+}
+
+export interface ShapeAnnotation extends BaseAnnotation {
+  kind: 'shape';
+  shape: AnnotationShapeKind;
+  width: number; // meters
+  height: number; // meters
+  fillColor?: string;
+  fillOpacity?: number; // 0..1
+  strokeWidth?: number; // meters
+  dashed?: boolean;
+}
+
+export interface TextAnnotation extends BaseAnnotation {
+  kind: 'text';
+  text: string;
+  fontFamily: string;
+  fontSize: number; // pt-like scale (10..80, rendered as fontSize * 0.1 meters)
+  fontWeight?: 'normal' | 'bold';
+  backgroundColor?: string;
+  backgroundOpacity?: number; // 0..1
+}
+
+export type CanvasAnnotation = ShapeAnnotation | TextAnnotation;
+
 export interface StrategyPlan {
   version: '1.0';
   title: string;
@@ -204,6 +248,7 @@ export interface StrategyPlan {
   actors: ActorDefinition[];
   steps: TimelineStep[];
   mechanics: MechanicEvent[];
+  annotations?: CanvasAnnotation[];
 }
 
 export const ROLE_COLORS: Record<ActorRole, string> = {

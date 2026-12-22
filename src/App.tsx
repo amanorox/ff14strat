@@ -1,16 +1,25 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowUp,
+  Circle,
+  Diamond,
   Download,
   Edit3,
   Eye,
   FilePlus2,
   Footprints,
   Maximize2,
+  Minus,
+  MousePointer2,
   Redo2,
   RotateCcw,
   Shield,
+  Square,
+  Triangle,
+  Type,
   Undo2,
   Upload,
+  X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
@@ -29,7 +38,18 @@ import { ViewSidebar } from './components/ViewSidebar';
 import { createEmptyStrategy, SAMPLE_STRATEGY } from './data/sampleStrategy';
 import { evaluateFrame, getSortedSteps } from './engine/interpolate';
 import { validateStrategyJson } from './engine/validation';
-import { getActorColor, MechanicEvent, StrategyPlan, TimelineStep } from './types/strategy';
+import {
+  CanvasAnnotation,
+  getActorColor,
+  MechanicEvent,
+  StrategyPlan,
+  TimelineStep,
+} from './types/strategy';
+import {
+  createDefaultShapeAnnotation,
+  createDefaultTextAnnotation,
+  PlacementTool,
+} from './utils/annotations';
 
 const STORAGE_KEY = 'ff14strategy_plan_v1';
 const MAX_HISTORY = 60;
@@ -72,8 +92,10 @@ export function App() {
   const [showJobNames, setShowJobNames] = useState<boolean>(false);
   const [showTrajectories, setShowTrajectories] = useState<boolean>(true);
   const [selection, setSelection] = useState<SelectionTarget>(null);
+  const [placementTool, setPlacementTool] = useState<PlacementTool>(null);
   const [viewport, setViewport] = useState<ViewportState>(DEFAULT_VIEWPORT);
   const [clipboardMechanics, setClipboardMechanics] = useState<MechanicEvent[]>([]);
+  const [clipboardAnnotation, setClipboardAnnotation] = useState<CanvasAnnotation | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
   const toastTimerRef = useRef<number | null>(null);
@@ -167,6 +189,7 @@ export function App() {
     const mechs = plan.mechanics.filter((m) => idSet.has(m.id));
     if (mechs.length === 0) return;
     setClipboardMechanics(JSON.parse(JSON.stringify(mechs)) as MechanicEvent[]);
+    setClipboardAnnotation(null);
     pasteCountRef.current = 0;
     if (mechs.length === 1) {
       showToast(`ギミック「${mechs[0].label || mechs[0].type}」をコピーしました`);
@@ -181,6 +204,7 @@ export function App() {
     const mechs = plan.mechanics.filter((m) => idSet.has(m.id));
     if (mechs.length === 0) return;
     setClipboardMechanics(JSON.parse(JSON.stringify(mechs)) as MechanicEvent[]);
+    setClipboardAnnotation(null);
     pasteCountRef.current = 0;
     updatePlan((prev) => ({
       ...prev,
@@ -251,6 +275,64 @@ export function App() {
     setSelection(null);
     showToast(`キャラクター「${actor.name}」を削除しました`);
   }, [plan.actors, selection, showToast, updatePlan]);
+
+  const handleDeleteSelectedAnnotation = useCallback(() => {
+    if (selection?.kind !== 'annotation') return;
+    const ann = (plan.annotations ?? []).find((a) => a.id === selection.id);
+    if (!ann) return;
+    updatePlan((prev) => ({
+      ...prev,
+      annotations: (prev.annotations ?? []).filter((a) => a.id !== ann.id),
+    }));
+    setSelection(null);
+    showToast(ann.kind === 'text' ? 'テキストを削除しました' : 'シェイプを削除しました');
+  }, [plan.annotations, selection, showToast, updatePlan]);
+
+  const handleCopyAnnotation = useCallback(() => {
+    if (selection?.kind !== 'annotation') return;
+    const ann = (plan.annotations ?? []).find((a) => a.id === selection.id);
+    if (!ann) return;
+    setClipboardAnnotation(JSON.parse(JSON.stringify(ann)) as CanvasAnnotation);
+    setClipboardMechanics([]);
+    pasteCountRef.current = 0;
+    showToast(ann.kind === 'text' ? 'テキストをコピーしました' : 'シェイプをコピーしました');
+  }, [plan.annotations, selection, showToast]);
+
+  const handleCutAnnotation = useCallback(() => {
+    if (selection?.kind !== 'annotation') return;
+    const ann = (plan.annotations ?? []).find((a) => a.id === selection.id);
+    if (!ann) return;
+    setClipboardAnnotation(JSON.parse(JSON.stringify(ann)) as CanvasAnnotation);
+    setClipboardMechanics([]);
+    pasteCountRef.current = 0;
+    updatePlan((prev) => ({
+      ...prev,
+      annotations: (prev.annotations ?? []).filter((a) => a.id !== ann.id),
+    }));
+    setSelection(null);
+    showToast(ann.kind === 'text' ? 'テキストを切り取りました' : 'シェイプを切り取りました');
+  }, [plan.annotations, selection, showToast, updatePlan]);
+
+  const handlePasteAnnotation = useCallback(() => {
+    if (!clipboardAnnotation) return;
+    pasteCountRef.current += 1;
+    const offset = pasteCountRef.current * 1.5;
+    const limit = plan.arena.radius + plan.arena.radius * 0.42 - 1;
+    const clampCoord = (v: number) =>
+      Math.max(-limit, Math.min(limit, Math.round(v * 10) / 10));
+    const pasted: CanvasAnnotation = {
+      ...(JSON.parse(JSON.stringify(clipboardAnnotation)) as CanvasAnnotation),
+      id: `${clipboardAnnotation.kind}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+      x: clampCoord(clipboardAnnotation.x + offset),
+      y: clampCoord(clipboardAnnotation.y + offset),
+    };
+    updatePlan((prev) => ({
+      ...prev,
+      annotations: [...(prev.annotations ?? []), pasted],
+    }));
+    setSelection({ kind: 'annotation', id: pasted.id });
+    showToast(pasted.kind === 'text' ? 'テキストを貼り付けました' : 'シェイプを貼り付けました');
+  }, [clipboardAnnotation, plan.arena.radius, showToast, updatePlan]);
 
   const handlePasteMechanic = useCallback(() => {
     if (clipboardMechanics.length === 0) return;
@@ -391,6 +473,12 @@ export function App() {
       const isMod = e.ctrlKey || e.metaKey;
       const key = e.key.toLowerCase();
 
+      if (mode === 'edit' && e.key === 'Escape' && placementTool !== null) {
+        e.preventDefault();
+        setPlacementTool(null);
+        return;
+      }
+
       if (mode === 'edit' && !isMod && !e.altKey && e.key === 'Delete') {
         if (selection?.kind === 'mechanic' && selection.ids.length > 0) {
           e.preventDefault();
@@ -407,6 +495,11 @@ export function App() {
           handleDeleteSelectedActor();
           return;
         }
+        if (selection?.kind === 'annotation') {
+          e.preventDefault();
+          handleDeleteSelectedAnnotation();
+          return;
+        }
       }
 
       if (isMod && mode === 'edit') {
@@ -420,30 +513,41 @@ export function App() {
           handleRedo();
           return;
         }
-        if (
-          key === 'c' &&
-          selection?.kind === 'mechanic' &&
-          selection.ids.length > 0 &&
-          !window.getSelection()?.toString()
-        ) {
-          e.preventDefault();
-          handleCopyMechanic();
-          return;
+        if (key === 'c' && !window.getSelection()?.toString()) {
+          if (selection?.kind === 'mechanic' && selection.ids.length > 0) {
+            e.preventDefault();
+            handleCopyMechanic();
+            return;
+          }
+          if (selection?.kind === 'annotation') {
+            e.preventDefault();
+            handleCopyAnnotation();
+            return;
+          }
         }
-        if (
-          key === 'x' &&
-          selection?.kind === 'mechanic' &&
-          selection.ids.length > 0 &&
-          !window.getSelection()?.toString()
-        ) {
-          e.preventDefault();
-          handleCutMechanic();
-          return;
+        if (key === 'x' && !window.getSelection()?.toString()) {
+          if (selection?.kind === 'mechanic' && selection.ids.length > 0) {
+            e.preventDefault();
+            handleCutMechanic();
+            return;
+          }
+          if (selection?.kind === 'annotation') {
+            e.preventDefault();
+            handleCutAnnotation();
+            return;
+          }
         }
-        if (key === 'v' && clipboardMechanics.length > 0) {
-          e.preventDefault();
-          handlePasteMechanic();
-          return;
+        if (key === 'v') {
+          if (clipboardAnnotation) {
+            e.preventDefault();
+            handlePasteAnnotation();
+            return;
+          }
+          if (clipboardMechanics.length > 0) {
+            e.preventDefault();
+            handlePasteMechanic();
+            return;
+          }
         }
       }
 
@@ -466,15 +570,21 @@ export function App() {
     plan.duration,
     mode,
     selection,
+    placementTool,
     clipboardMechanics.length,
+    clipboardAnnotation,
     handleUndo,
     handleRedo,
     handleCopyMechanic,
     handleCutMechanic,
     handlePasteMechanic,
+    handleCopyAnnotation,
+    handleCutAnnotation,
+    handlePasteAnnotation,
     handleDeleteSelectedMechanics,
     handleDeleteSelectedMarker,
     handleDeleteSelectedActor,
+    handleDeleteSelectedAnnotation,
   ]);
 
   const frame = useMemo(() => evaluateFrame(plan, currentTime), [plan, currentTime]);
@@ -573,6 +683,39 @@ export function App() {
       }),
     }));
   };
+
+  const handlePlaceAnnotation = useCallback(
+    (x: number, y: number, tool: NonNullable<PlacementTool>) => {
+      const created: CanvasAnnotation =
+        tool.kind === 'text'
+          ? createDefaultTextAnnotation(x, y)
+          : createDefaultShapeAnnotation(tool.shape, x, y);
+      updatePlan((prev) => ({
+        ...prev,
+        annotations: [...(prev.annotations ?? []), created],
+      }));
+      setSelection({ kind: 'annotation', id: created.id });
+      setPlacementTool(null);
+      showToast(
+        tool.kind === 'text'
+          ? `テキストを配置しました (${x.toFixed(1)}, ${y.toFixed(1)})`
+          : `シェイプを配置しました (${x.toFixed(1)}, ${y.toFixed(1)})`
+      );
+    },
+    [showToast, updatePlan]
+  );
+
+  const handleUpdateAnnotation = useCallback(
+    (annotationId: string, patch: Partial<CanvasAnnotation>) => {
+      updatePlanContinuous((prev) => ({
+        ...prev,
+        annotations: (prev.annotations ?? []).map((a) =>
+          a.id === annotationId ? ({ ...a, ...patch } as CanvasAnnotation) : a
+        ),
+      }));
+    },
+    [updatePlanContinuous]
+  );
 
   const handleAddStepAtCurrentTime = () => {
     const t = Math.round(currentTime * 10) / 10;
@@ -716,6 +859,7 @@ export function App() {
               onClick={() => {
                 setMode('view');
                 setSelection(null);
+                setPlacementTool(null);
               }}
               className={`flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-bold transition ${
                 mode === 'view'
@@ -883,6 +1027,7 @@ export function App() {
                 showTrajectories={showTrajectories}
                 selection={selection}
                 viewport={viewport}
+                placementTool={placementTool}
                 onViewportChange={setViewport}
                 onSelect={(target) => {
                   if (mode === 'view' && target?.kind === 'actor') {
@@ -894,11 +1039,13 @@ export function App() {
                   }
                   setSelection(target);
                 }}
+                onPlaceAnnotation={handlePlaceAnnotation}
                 onMoveActor={handleMoveActor}
                 onRotateActor={handleRotateActor}
                 onMoveMarker={handleMoveMarker}
                 onUpdateMechanic={handleUpdateMechanic}
                 onUpdateMechanics={handleUpdateMechanics}
+                onUpdateAnnotation={handleUpdateAnnotation}
                 onDragEnd={handleDragEnd}
               />
             </div>
@@ -906,11 +1053,78 @@ export function App() {
             {/* Boss Cast Bar Overlay */}
             <CastBarOverlay frame={frame} />
 
-            {/* Edit mode badge */}
+            {/* Edit mode badge & Floating Shape/Text Placement Toolbar */}
             {mode === 'edit' && (
-              <div className="pointer-events-none absolute top-3 left-3 z-10 rounded-md border border-sky-400/40 bg-sky-950/85 px-2.5 py-1 text-[11px] font-semibold text-sky-200 backdrop-blur-sm">
-                編集モード: クリック選択（Ctrl+クリックでギミック複数選択 / Deleteで削除 / ドラッグで移動）
-              </div>
+              <>
+                <div className="pointer-events-none absolute top-3 left-3 z-10 rounded-md border border-sky-400/40 bg-sky-950/85 px-2.5 py-1 text-[11px] font-semibold text-sky-200 backdrop-blur-sm">
+                  {placementTool
+                    ? `配置モード: キャンバス上の任意の位置をクリックして${
+                        placementTool.kind === 'text' ? 'テキスト' : 'シェイプ'
+                      }を配置（Escで解除）`
+                    : '編集モード: クリック選択（Ctrl+クリックでギミック複数選択 / Deleteで削除 / ドラッグで移動）'}
+                </div>
+
+                <div className="absolute top-12 left-3 z-10 flex flex-col gap-1 rounded-lg border border-slate-700/80 bg-slate-950/90 p-1 shadow-lg backdrop-blur-sm">
+                  <button
+                    type="button"
+                    onClick={() => setPlacementTool(null)}
+                    title="選択・移動ツール (Esc)"
+                    className={`flex h-7 w-7 items-center justify-center rounded transition ${
+                      placementTool === null
+                        ? 'bg-sky-500 text-slate-950 shadow'
+                        : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                    }`}
+                  >
+                    <MousePointer2 className="h-3.5 w-3.5" />
+                  </button>
+                  <div className="my-0.5 h-px bg-slate-800" />
+                  {(
+                    [
+                      { shape: 'circle', label: '円 (○) を配置', icon: Circle },
+                      { shape: 'triangle', label: '三角 (△) を配置', icon: Triangle },
+                      { shape: 'square', label: '四角 (□) を配置', icon: Square },
+                      { shape: 'arrow', label: '矢印 (→) を配置', icon: ArrowUp },
+                      { shape: 'line', label: '直線 (／) を配置', icon: Minus },
+                      { shape: 'diamond', label: 'ひし形 (◇) を配置', icon: Diamond },
+                      { shape: 'cross', label: 'バツ (✕) を配置', icon: X },
+                    ] as const
+                  ).map(({ shape, label, icon: Icon }) => {
+                    const active = placementTool?.kind === 'shape' && placementTool.shape === shape;
+                    return (
+                      <button
+                        key={shape}
+                        type="button"
+                        onClick={() =>
+                          setPlacementTool(active ? null : { kind: 'shape', shape })
+                        }
+                        title={label}
+                        className={`flex h-7 w-7 items-center justify-center rounded transition ${
+                          active
+                            ? 'bg-amber-400 text-slate-950 shadow'
+                            : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                        }`}
+                      >
+                        <Icon className={`h-3.5 w-3.5 ${shape === 'arrow' ? 'rotate-45' : ''}`} />
+                      </button>
+                    );
+                  })}
+                  <div className="my-0.5 h-px bg-slate-800" />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPlacementTool(placementTool?.kind === 'text' ? null : { kind: 'text' })
+                    }
+                    title="テキストを配置"
+                    className={`flex h-7 w-7 items-center justify-center rounded transition ${
+                      placementTool?.kind === 'text'
+                        ? 'bg-amber-400 text-slate-950 shadow'
+                        : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                    }`}
+                  >
+                    <Type className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </>
             )}
 
             {/* Zoom & Pan Controls Overlay */}
@@ -1027,7 +1241,9 @@ export function App() {
             currentTime={currentTime}
             activeStep={activeStep}
             selection={selection}
+            placementTool={placementTool}
             onSelect={setSelection}
+            onChangePlacementTool={setPlacementTool}
             onSeek={(t) => {
               setIsPlaying(false);
               setCurrentTime(t);

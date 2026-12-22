@@ -55,6 +55,9 @@ export function validateStrategyJson(raw: string): ValidationResult {
   if (!Array.isArray(obj.mechanics)) {
     errors.push('`mechanics`（配列）が必要です。');
   }
+  if (obj.annotations !== undefined && !Array.isArray(obj.annotations)) {
+    errors.push('`annotations` は配列である必要があります。');
+  }
 
   if (errors.length > 0) {
     return { valid: false, errors };
