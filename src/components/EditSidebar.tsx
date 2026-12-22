@@ -140,6 +140,58 @@ function createNewBossActor(existingActors: ActorDefinition[]): ActorDefinition 
   };
 }
 
+const MECHANIC_COLOR_PRESETS: Array<{ label: string; color: string }> = [
+  { label: 'オレンジ (標準)', color: '#f97316' },
+  { label: '赤', color: '#ef4444' },
+  { label: '黄', color: '#facc15' },
+  { label: '緑', color: '#22c55e' },
+  { label: '水色', color: '#38bdf8' },
+  { label: '青', color: '#3b82f6' },
+  { label: '紫', color: '#a855f7' },
+  { label: 'ピンク', color: '#ec4899' },
+  { label: '白', color: '#f8fafc' },
+];
+
+function getMechanicDefaultColor(type: MechanicType): string {
+  switch (type) {
+    case 'stack':
+      return '#facc15';
+    case 'tower':
+      return '#f59e0b';
+    case 'tether':
+      return '#c084fc';
+    case 'knockback':
+      return '#38bdf8';
+    case 'cast':
+      return '#f59e0b';
+    case 'debuff':
+      return '#f97316';
+    case 'head_marker':
+      return '#38bdf8';
+    default:
+      return '#f97316';
+  }
+}
+
+function getMechanicDisplayColor(m: MechanicEvent): string {
+  if (m.type === 'debuff') return m.iconColor ?? m.color ?? getMechanicDefaultColor(m.type);
+  if (m.type === 'head_marker') return m.markerColor ?? m.color ?? getMechanicDefaultColor(m.type);
+  return m.color ?? getMechanicDefaultColor(m.type);
+}
+
+function buildMechanicColorPatch(
+  m: MechanicEvent,
+  color: string | undefined
+): Partial<MechanicEvent> {
+  if (m.type === 'debuff') {
+    return { color, iconColor: color } as Partial<MechanicEvent>;
+  }
+  if (m.type === 'head_marker') {
+    return { color, markerColor: color } as Partial<MechanicEvent>;
+  }
+  return { color };
+}
+
 const MECHANIC_PRESETS: Array<{ type: MechanicType; label: string }> = [
   { type: 'aoe_circle', label: '円形AoE' },
   { type: 'aoe_donut', label: 'ドーナツ' },
@@ -386,6 +438,7 @@ export const EditSidebar: React.FC<EditSidebarProps> = ({
   canPasteMechanic,
 }) => {
   const [tab, setTab] = useState<EditTab>('step');
+  const [newMechanicColor, setNewMechanicColor] = useState<string | null>(null);
   const [jsonText, setJsonText] = useState(() => JSON.stringify(plan, null, 2));
   const [jsonErrors, setJsonErrors] = useState<string[]>([]);
   const [copied, setCopied] = useState(false);
@@ -1102,6 +1155,54 @@ export const EditSidebar: React.FC<EditSidebarProps> = ({
                   （頭割り・線・デバフ・頭上マーカーの対象に設定）
                 </div>
               )}
+              {/* Default color palette for newly placed mechanics */}
+              <div className="mb-2 rounded border border-slate-800 bg-slate-950/70 p-2">
+                <div className="mb-1.5 flex items-center justify-between gap-2">
+                  <span className="text-[10px] font-semibold text-slate-400">
+                    配置時の色: {newMechanicColor ? newMechanicColor.toUpperCase() : '種別デフォルト'}
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    {newMechanicColor && (
+                      <button
+                        type="button"
+                        onClick={() => setNewMechanicColor(null)}
+                        className="rounded border border-slate-700 bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300 hover:bg-slate-700 hover:text-white"
+                      >
+                        自動
+                      </button>
+                    )}
+                    <input
+                      type="color"
+                      title="カスタム色を選択"
+                      value={newMechanicColor ?? '#f97316'}
+                      onChange={(e) => setNewMechanicColor(e.target.value)}
+                      className="h-5 w-8 cursor-pointer rounded border border-slate-700 bg-slate-900"
+                    />
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {MECHANIC_COLOR_PRESETS.map((preset) => {
+                    const active =
+                      newMechanicColor !== null &&
+                      newMechanicColor.toLowerCase() === preset.color.toLowerCase();
+                    return (
+                      <button
+                        key={preset.color}
+                        type="button"
+                        title={preset.label}
+                        onClick={() => setNewMechanicColor(active ? null : preset.color)}
+                        style={{ backgroundColor: preset.color }}
+                        className={`h-5 w-5 rounded-full border-2 transition ${
+                          active
+                            ? 'scale-110 border-white ring-1 ring-sky-400'
+                            : 'border-slate-700 hover:scale-105'
+                        }`}
+                      />
+                    );
+                  })}
+                </div>
+              </div>
+
               <div className="grid grid-cols-3 gap-1.5">
                 {MECHANIC_PRESETS.map((p) => (
                   <button
@@ -1113,8 +1214,14 @@ export const EditSidebar: React.FC<EditSidebarProps> = ({
                         selectedPlayerDef?.id,
                         defaultBossId
                       );
-                      onUpdatePlan({ ...plan, mechanics: [...plan.mechanics, created] });
-                      onSelect({ kind: 'mechanic', ids: [created.id] });
+                      const withColor = newMechanicColor
+                        ? ({
+                            ...created,
+                            ...buildMechanicColorPatch(created, newMechanicColor),
+                          } as MechanicEvent)
+                        : created;
+                      onUpdatePlan({ ...plan, mechanics: [...plan.mechanics, withColor] });
+                      onSelect({ kind: 'mechanic', ids: [withColor.id] });
                     }}
                     className="flex items-center justify-center gap-1 rounded border border-slate-700 bg-slate-800/80 px-1.5 py-1.5 text-[11px] font-medium text-slate-200 transition hover:border-amber-400/50 hover:bg-slate-700 hover:text-amber-200"
                   >
@@ -1169,6 +1276,72 @@ export const EditSidebar: React.FC<EditSidebarProps> = ({
                     </span>
                   ))}
                 </div>
+
+                {/* Batch color change for multi-selected mechanics */}
+                <div className="border-t border-slate-800 pt-2">
+                  <div className="mb-1.5 flex items-center justify-between gap-2">
+                    <span className="text-[10px] text-slate-400">まとめて色を変更</span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const idSet = new Set(selectedMechanicIds);
+                          onUpdatePlan({
+                            ...plan,
+                            mechanics: plan.mechanics.map((m) =>
+                              idSet.has(m.id)
+                                ? ({ ...m, ...buildMechanicColorPatch(m, undefined) } as MechanicEvent)
+                                : m
+                            ),
+                          });
+                        }}
+                        className="rounded border border-slate-700 bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300 hover:bg-slate-700 hover:text-white"
+                      >
+                        デフォルト
+                      </button>
+                      <input
+                        type="color"
+                        title="カスタム色でまとめて変更"
+                        value={getMechanicDisplayColor(selectedMechanics[0])}
+                        onChange={(e) => {
+                          const c = e.target.value;
+                          const idSet = new Set(selectedMechanicIds);
+                          onUpdatePlan({
+                            ...plan,
+                            mechanics: plan.mechanics.map((m) =>
+                              idSet.has(m.id)
+                                ? ({ ...m, ...buildMechanicColorPatch(m, c) } as MechanicEvent)
+                                : m
+                            ),
+                          });
+                        }}
+                        className="h-5 w-8 cursor-pointer rounded border border-slate-700 bg-slate-900"
+                      />
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {MECHANIC_COLOR_PRESETS.map((preset) => (
+                      <button
+                        key={preset.color}
+                        type="button"
+                        title={preset.label}
+                        onClick={() => {
+                          const idSet = new Set(selectedMechanicIds);
+                          onUpdatePlan({
+                            ...plan,
+                            mechanics: plan.mechanics.map((m) =>
+                              idSet.has(m.id)
+                                ? ({ ...m, ...buildMechanicColorPatch(m, preset.color) } as MechanicEvent)
+                                : m
+                            ),
+                          });
+                        }}
+                        style={{ backgroundColor: preset.color }}
+                        className="h-5 w-5 rounded-full border-2 border-slate-700 transition hover:scale-110 hover:border-white"
+                      />
+                    ))}
+                  </div>
+                </div>
               </div>
             )}
 
@@ -1220,6 +1393,69 @@ export const EditSidebar: React.FC<EditSidebarProps> = ({
                     onChange={(e) => updateMechanic(selectedMechanic.id, { label: e.target.value })}
                     className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-white"
                   />
+                </div>
+
+                {/* Color palette for selected mechanic */}
+                <div>
+                  <div className="mb-1 flex items-center justify-between gap-2">
+                    <label className="text-[10px] text-slate-400">表示色</label>
+                    <div className="flex items-center gap-1.5">
+                      {(selectedMechanic.color ||
+                        (selectedMechanic.type === 'debuff' && selectedMechanic.iconColor) ||
+                        (selectedMechanic.type === 'head_marker' &&
+                          selectedMechanic.markerColor)) && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateMechanic(
+                              selectedMechanic.id,
+                              buildMechanicColorPatch(selectedMechanic, undefined)
+                            )
+                          }
+                          className="rounded border border-slate-700 bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300 hover:bg-slate-700 hover:text-white"
+                        >
+                          デフォルト
+                        </button>
+                      )}
+                      <input
+                        type="color"
+                        title="カスタム色を選択"
+                        value={getMechanicDisplayColor(selectedMechanic)}
+                        onChange={(e) =>
+                          updateMechanic(
+                            selectedMechanic.id,
+                            buildMechanicColorPatch(selectedMechanic, e.target.value)
+                          )
+                        }
+                        className="h-5 w-8 cursor-pointer rounded border border-slate-700 bg-slate-900"
+                      />
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {MECHANIC_COLOR_PRESETS.map((preset) => {
+                      const currentColor = getMechanicDisplayColor(selectedMechanic);
+                      const isActive = currentColor.toLowerCase() === preset.color.toLowerCase();
+                      return (
+                        <button
+                          key={preset.color}
+                          type="button"
+                          title={preset.label}
+                          onClick={() =>
+                            updateMechanic(
+                              selectedMechanic.id,
+                              buildMechanicColorPatch(selectedMechanic, preset.color)
+                            )
+                          }
+                          style={{ backgroundColor: preset.color }}
+                          className={`h-5 w-5 rounded-full border-2 transition ${
+                            isActive
+                              ? 'scale-110 border-white ring-1 ring-sky-400'
+                              : 'border-slate-700 hover:scale-105'
+                          }`}
+                        />
+                      );
+                    })}
+                  </div>
                 </div>
 
                 <div className="space-y-2">
@@ -1748,14 +1984,20 @@ export const EditSidebar: React.FC<EditSidebarProps> = ({
                           : 'border-slate-800 bg-slate-950/60 text-slate-300 hover:bg-slate-800'
                       }`}
                     >
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate font-medium">
-                          {m.type === 'cast'
-                            ? `詠唱: ${m.castName}`
-                            : m.label || `${m.type}`}
-                        </div>
-                        <div className="font-mono text-[10px] text-slate-400">
-                          {m.startTime.toFixed(1)}s → {m.endTime.toFixed(1)}s
+                      <div className="flex min-w-0 flex-1 items-center gap-2">
+                        <span
+                          className="h-2.5 w-2.5 shrink-0 rounded-full border border-white/20"
+                          style={{ backgroundColor: getMechanicDisplayColor(m) }}
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate font-medium">
+                            {m.type === 'cast'
+                              ? `詠唱: ${m.castName}`
+                              : m.label || `${m.type}`}
+                          </div>
+                          <div className="font-mono text-[10px] text-slate-400">
+                            {m.startTime.toFixed(1)}s → {m.endTime.toFixed(1)}s
+                          </div>
                         </div>
                       </div>
                       <button

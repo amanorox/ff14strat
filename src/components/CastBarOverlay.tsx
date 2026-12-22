@@ -28,8 +28,13 @@ export const CastBarOverlay: React.FC<CastBarOverlayProps> = ({ frame }) => {
           </div>
           <div className="h-2 w-full overflow-hidden rounded-full bg-slate-800">
             <div
-              className="h-full rounded-full bg-gradient-to-r from-amber-500 via-orange-400 to-yellow-200 transition-none"
-              style={{ width: `${Math.min(100, cast.progress * 100)}%` }}
+              className={`h-full rounded-full transition-none ${
+                cast.color ? '' : 'bg-gradient-to-r from-amber-500 via-orange-400 to-yellow-200'
+              }`}
+              style={{
+                width: `${Math.min(100, cast.progress * 100)}%`,
+                backgroundColor: cast.color || undefined,
+              }}
             />
           </div>
         </div>

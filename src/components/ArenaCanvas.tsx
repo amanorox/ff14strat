@@ -935,7 +935,7 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
               cx={pos.x}
               cy={pos.y}
               r={ev.radius}
-              fill={m.isResolving ? '#fed7aa' : aoeBaseColor}
+              fill={m.isResolving ? (ev.color ?? '#fed7aa') : aoeBaseColor}
               fillOpacity={fillOpacity}
               stroke={isSelected ? '#38bdf8' : strokeColor}
               strokeWidth={isSelected ? 0.35 : 0.22}
@@ -969,7 +969,7 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
             <path
               d={path}
               fillRule="evenodd"
-              fill={m.isResolving ? '#fed7aa' : aoeBaseColor}
+              fill={m.isResolving ? (ev.color ?? '#fed7aa') : aoeBaseColor}
               fillOpacity={fillOpacity}
               stroke={isSelected ? '#38bdf8' : strokeColor}
               strokeWidth={isSelected ? 0.35 : 0.22}
@@ -1004,7 +1004,7 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
           >
             <path
               d={d}
-              fill={m.isResolving ? '#fed7aa' : aoeBaseColor}
+              fill={m.isResolving ? (ev.color ?? '#fed7aa') : aoeBaseColor}
               fillOpacity={fillOpacity}
               stroke={isSelected ? '#38bdf8' : strokeColor}
               strokeWidth={isSelected ? 0.35 : 0.22}
@@ -1043,7 +1043,7 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
               y={-ev.length}
               width={ev.width}
               height={ev.length}
-              fill={m.isResolving ? '#fed7aa' : aoeBaseColor}
+              fill={m.isResolving ? (ev.color ?? '#fed7aa') : aoeBaseColor}
               fillOpacity={fillOpacity}
               stroke={isSelected ? '#38bdf8' : strokeColor}
               strokeWidth={isSelected ? 0.35 : 0.2}
@@ -1079,7 +1079,7 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
               y={-ev.length / 2}
               width={ev.width}
               height={ev.length}
-              fill={m.isResolving ? '#fed7aa' : aoeBaseColor}
+              fill={m.isResolving ? (ev.color ?? '#fed7aa') : aoeBaseColor}
               fillOpacity={fillOpacity}
               stroke={isSelected ? '#38bdf8' : strokeColor}
               strokeWidth={isSelected ? 0.32 : 0.18}
@@ -1090,7 +1090,7 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
               y={-ev.width / 2}
               width={ev.length}
               height={ev.width}
-              fill={m.isResolving ? '#fed7aa' : aoeBaseColor}
+              fill={m.isResolving ? (ev.color ?? '#fed7aa') : aoeBaseColor}
               fillOpacity={fillOpacity}
               stroke={isSelected ? '#38bdf8' : strokeColor}
               strokeWidth={isSelected ? 0.32 : 0.18}
@@ -1200,7 +1200,7 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
           : ev.style === 'stretch'
             ? isSafe
               ? '#34d399'
-              : '#c084fc'
+              : ev.color ?? '#c084fc'
             : ev.color ?? '#f43f5e';
 
         const draggable = !ev.fromActorId || !ev.toActorId;
