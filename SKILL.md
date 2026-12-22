@@ -1,3 +1,8 @@
+---
+name: ff14-strategy-json
+description: FF14 Strategy Movie Studio 用の攻略タイムライン JSON（StrategyPlan v1.0）を作成・検証・修正するためのガイドと仕様リファレンス。ユーザーから「〇〇のギミック解説JSONを作って」「散開図・タイムラインをアニメーション化したい」などの依頼があったときに使用する。
+---
+
 # SKILLS.md — FF14 Strategy Movie Studio JSON作成ガイド（AIエージェント向け手順書）
 
 このドキュメントは、AIエージェントが **FF14 Strategy Movie Studio** に読み込める攻略タイムライン JSON（`StrategyPlan` v1.0）を作成・検証・修正するための手順書および仕様リファレンスです。
