@@ -7,6 +7,7 @@ import {
   Edit3,
   Eye,
   FilePlus2,
+  Film,
   Footprints,
   Maximize2,
   Minus,
@@ -34,6 +35,7 @@ import {
 import { CastBarOverlay } from './components/CastBarOverlay';
 import { EditSidebar } from './components/EditSidebar';
 import { TimelinePanel } from './components/TimelinePanel';
+import { VideoExportModal } from './components/VideoExportModal';
 import { ViewSidebar } from './components/ViewSidebar';
 import { createEmptyStrategy, SAMPLE_STRATEGY } from './data/sampleStrategy';
 import { evaluateFrame, getSortedSteps } from './engine/interpolate';
@@ -50,6 +52,7 @@ import {
   createDefaultTextAnnotation,
   PlacementTool,
 } from './utils/annotations';
+import { isVideoExportSupported } from './utils/videoExport';
 
 const STORAGE_KEY = 'ff14strategy_plan_v1';
 const MAX_HISTORY = 60;
@@ -96,6 +99,7 @@ export function App() {
   const [viewport, setViewport] = useState<ViewportState>(DEFAULT_VIEWPORT);
   const [clipboardMechanics, setClipboardMechanics] = useState<MechanicEvent[]>([]);
   const [clipboardAnnotation, setClipboardAnnotation] = useState<CanvasAnnotation | null>(null);
+  const [isExportingVideo, setIsExportingVideo] = useState<boolean>(false);
   const [toast, setToast] = useState<string | null>(null);
 
   const toastTimerRef = useRef<number | null>(null);
@@ -464,6 +468,7 @@ export function App() {
   // Keyboard shortcuts (Space, ArrowLeft/Right, Delete, Ctrl+Z/Y, Ctrl+C/X/V in edit mode)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (isExportingVideo) return;
       const target = e.target as HTMLElement | null;
       const tag = target?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) {
@@ -567,6 +572,7 @@ export function App() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
+    isExportingVideo,
     plan.duration,
     mode,
     selection,
@@ -779,6 +785,15 @@ export function App() {
     showToast('JSONファイルを書き出しました');
   };
 
+  const handleStartVideoExport = () => {
+    if (!isVideoExportSupported()) {
+      showToast('お使いのブラウザは動画書き出しに対応していません');
+      return;
+    }
+    setIsPlaying(false);
+    setIsExportingVideo(true);
+  };
+
   const handleResetViewport = useCallback(() => {
     setViewport(DEFAULT_VIEWPORT);
   }, []);
@@ -964,6 +979,15 @@ export function App() {
           >
             <Download className="h-3.5 w-3.5" />
             保存
+          </button>
+          <button
+            onClick={handleStartVideoExport}
+            disabled={isExportingVideo}
+            title="タイムラインを動画(WebM)として書き出す"
+            className="flex items-center gap-1 rounded-md border border-amber-500/40 bg-amber-500/15 px-2 py-1 text-xs font-medium text-amber-200 transition hover:bg-amber-500/25 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <Film className="h-3.5 w-3.5" />
+            動画
           </button>
           <button
             onClick={handleResetToSample}
@@ -1259,6 +1283,29 @@ export function App() {
           />
         )}
       </div>
+
+      {/* Video Export Modal */}
+      {isExportingVideo && (
+        <VideoExportModal
+          plan={plan}
+          focusActorId={focusActorId}
+          showJobNames={showJobNames}
+          showTrajectories={showTrajectories}
+          playbackRate={playbackRate}
+          onComplete={(filename) => {
+            setIsExportingVideo(false);
+            showToast(`動画「${filename}」を書き出しました`);
+          }}
+          onCancel={() => {
+            setIsExportingVideo(false);
+            showToast('動画書き出しをキャンセルしました');
+          }}
+          onError={(msg) => {
+            setIsExportingVideo(false);
+            showToast(`書き出しエラー: ${msg}`);
+          }}
+        />
+      )}
 
       {/* Toast Notification */}
       {toast && (
