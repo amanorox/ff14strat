@@ -34,6 +34,7 @@ import {
 } from './components/ArenaCanvas';
 import { CastBarOverlay } from './components/CastBarOverlay';
 import { EditSidebar } from './components/EditSidebar';
+import { RotationControl } from './components/RotationControl';
 import { TimelinePanel } from './components/TimelinePanel';
 import { VideoExportModal } from './components/VideoExportModal';
 import { ViewSidebar } from './components/ViewSidebar';
@@ -1151,55 +1152,66 @@ export function App() {
               </>
             )}
 
-            {/* Zoom & Pan Controls Overlay */}
-            <div
-              className="absolute top-3 right-3 z-10 flex items-center gap-0.5 rounded-lg border border-slate-700/80 bg-slate-950/85 p-1 shadow-lg backdrop-blur-sm"
-              title="ホイールで拡大縮小 / ドラッグ（背景・中ボタン・右ボタン）で画面移動"
-            >
-              <button
-                type="button"
-                onClick={() => handleZoomStep(1 / 1.25)}
-                disabled={viewport.zoom <= MIN_ZOOM + 0.001}
-                title="縮小 (ホイール下)"
-                className="flex h-6 w-6 items-center justify-center rounded text-slate-300 transition hover:bg-slate-800 hover:text-white disabled:cursor-not-allowed disabled:opacity-35"
+            {/* Zoom, Pan & 360° Rotation Controls Overlay */}
+            <div className="absolute top-3 right-3 z-10 flex flex-col items-end gap-1.5">
+              <div
+                className="flex items-center gap-0.5 rounded-lg border border-slate-700/80 bg-slate-950/85 p-1 shadow-lg backdrop-blur-sm"
+                title="ホイールで拡大縮小 / ドラッグ（背景・中ボタン・右ボタン）で画面移動"
               >
-                <ZoomOut className="h-3.5 w-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={handleResetViewport}
-                title="クリックで表示位置と倍率を100%にリセット"
-                className={`min-w-[3.2rem] rounded px-1.5 py-0.5 font-mono text-[11px] font-bold transition ${
-                  Math.abs(viewport.zoom - 1) > 0.01 ||
-                  Math.abs(viewport.panX) > 0.05 ||
-                  Math.abs(viewport.panY) > 0.05
-                    ? 'text-amber-300 hover:bg-slate-800'
-                    : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-                }`}
-              >
-                {Math.round(viewport.zoom * 100)}%
-              </button>
-              <button
-                type="button"
-                onClick={() => handleZoomStep(1.25)}
-                disabled={viewport.zoom >= MAX_ZOOM - 0.001}
-                title="拡大 (ホイール上)"
-                className="flex h-6 w-6 items-center justify-center rounded text-slate-300 transition hover:bg-slate-800 hover:text-white disabled:cursor-not-allowed disabled:opacity-35"
-              >
-                <ZoomIn className="h-3.5 w-3.5" />
-              </button>
-              {(Math.abs(viewport.zoom - 1) > 0.01 ||
-                Math.abs(viewport.panX) > 0.05 ||
-                Math.abs(viewport.panY) > 0.05) && (
+                <button
+                  type="button"
+                  onClick={() => handleZoomStep(1 / 1.25)}
+                  disabled={viewport.zoom <= MIN_ZOOM + 0.001}
+                  title="縮小 (ホイール下)"
+                  className="flex h-6 w-6 items-center justify-center rounded text-slate-300 transition hover:bg-slate-800 hover:text-white disabled:cursor-not-allowed disabled:opacity-35"
+                >
+                  <ZoomOut className="h-3.5 w-3.5" />
+                </button>
                 <button
                   type="button"
                   onClick={handleResetViewport}
-                  title="表示位置と倍率をリセット"
-                  className="ml-0.5 flex h-6 w-6 items-center justify-center rounded border-l border-slate-800 pl-0.5 text-amber-300 transition hover:bg-slate-800 hover:text-amber-200"
+                  title="クリックで表示位置・倍率・回転をリセット"
+                  className={`min-w-[3.2rem] rounded px-1.5 py-0.5 font-mono text-[11px] font-bold transition ${
+                    Math.abs(viewport.zoom - 1) > 0.01 ||
+                    Math.abs(viewport.panX) > 0.05 ||
+                    Math.abs(viewport.panY) > 0.05 ||
+                    Math.abs(viewport.rotation) > 0.01
+                      ? 'text-amber-300 hover:bg-slate-800'
+                      : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                  }`}
                 >
-                  <Maximize2 className="h-3.5 w-3.5" />
+                  {Math.round(viewport.zoom * 100)}%
                 </button>
-              )}
+                <button
+                  type="button"
+                  onClick={() => handleZoomStep(1.25)}
+                  disabled={viewport.zoom >= MAX_ZOOM - 0.001}
+                  title="拡大 (ホイール上)"
+                  className="flex h-6 w-6 items-center justify-center rounded text-slate-300 transition hover:bg-slate-800 hover:text-white disabled:cursor-not-allowed disabled:opacity-35"
+                >
+                  <ZoomIn className="h-3.5 w-3.5" />
+                </button>
+                {(Math.abs(viewport.zoom - 1) > 0.01 ||
+                  Math.abs(viewport.panX) > 0.05 ||
+                  Math.abs(viewport.panY) > 0.05 ||
+                  Math.abs(viewport.rotation) > 0.01) && (
+                  <button
+                    type="button"
+                    onClick={handleResetViewport}
+                    title="表示位置・倍率・回転をリセット"
+                    className="ml-0.5 flex h-6 w-6 items-center justify-center rounded border-l border-slate-800 pl-0.5 text-amber-300 transition hover:bg-slate-800 hover:text-amber-200"
+                  >
+                    <Maximize2 className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+
+              <RotationControl
+                rotation={viewport.rotation}
+                onChange={(nextRotation) =>
+                  setViewport((prev) => ({ ...prev, rotation: nextRotation }))
+                }
+              />
             </div>
 
             {/* Bottom step subtitle overlay inside canvas for quick reading */}
@@ -1292,6 +1304,7 @@ export function App() {
           showJobNames={showJobNames}
           showTrajectories={showTrajectories}
           playbackRate={playbackRate}
+          rotation={viewport.rotation}
           onComplete={(filename) => {
             setIsExportingVideo(false);
             showToast(`動画「${filename}」を書き出しました`);

@@ -21,6 +21,7 @@ interface VideoExportModalProps {
   showJobNames: boolean;
   showTrajectories: boolean;
   playbackRate: number;
+  rotation?: number;
   onComplete: (filename: string) => void;
   onCancel: () => void;
   onError: (message: string) => void;
@@ -46,6 +47,7 @@ export const VideoExportModal: React.FC<VideoExportModalProps> = ({
   showJobNames,
   showTrajectories,
   playbackRate,
+  rotation = 0,
   onComplete,
   onCancel,
   onError,
@@ -318,7 +320,7 @@ export const VideoExportModal: React.FC<VideoExportModalProps> = ({
           showJobNames={showJobNames}
           showTrajectories={showTrajectories}
           selection={null}
-          viewport={DEFAULT_VIEWPORT}
+          viewport={{ ...DEFAULT_VIEWPORT, rotation }}
           placementTool={null}
           onViewportChange={noop}
           onSelect={noop}

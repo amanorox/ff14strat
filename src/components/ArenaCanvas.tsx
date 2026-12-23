@@ -28,11 +28,12 @@ export interface ViewportState {
   zoom: number;
   panX: number;
   panY: number;
+  rotation: number;
 }
 
 export const MIN_ZOOM = 0.5;
 export const MAX_ZOOM = 6;
-export const DEFAULT_VIEWPORT: ViewportState = { zoom: 1, panX: 0, panY: 0 };
+export const DEFAULT_VIEWPORT: ViewportState = { zoom: 1, panX: 0, panY: 0, rotation: 0 };
 
 interface ArenaCanvasProps {
   plan: StrategyPlan;
@@ -212,6 +213,7 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
   onDragEnd,
 }) => {
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const worldGroupRef = useRef<SVGGElement | null>(null);
   const viewportRef = useRef<ViewportState>(viewport);
   viewportRef.current = viewport;
   const [dragState, setDragState] = useState<DragState>(null);
@@ -225,6 +227,8 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
   const vbHeight = viewSize / viewport.zoom;
   const vbMinX = viewport.panX - vbWidth / 2;
   const vbMinY = viewport.panY - vbHeight / 2;
+  const rotation = normalizeAngle(viewport.rotation);
+  const counterRotate = rotation !== 0 ? `rotate(${-rotation})` : undefined;
 
   const clientToWorld = (
     clientX: number,
@@ -236,7 +240,7 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
     const pt = svg.createSVGPoint();
     pt.x = clientX;
     pt.y = clientY;
-    const ctm = svg.getScreenCTM();
+    const ctm = worldGroupRef.current?.getScreenCTM() ?? svg.getScreenCTM();
     if (!ctm) return { x: 0, y: 0 };
     const world = pt.matrixTransform(ctm.inverse());
     if (!clampToArena) {
@@ -277,6 +281,7 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
       const nextPanY = clamp(before.y - (before.y - current.panY) * ratio, -maxPan, maxPan);
 
       onViewportChange({
+        ...current,
         zoom: nextZoom,
         panX: nextPanX,
         panY: nextPanY,
@@ -316,7 +321,7 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
       const nextPanX = clamp(dragState.startPanX - dxPx / pxPerWorld, -maxPan, maxPan);
       const nextPanY = clamp(dragState.startPanY - dyPx / pxPerWorld, -maxPan, maxPan);
       onViewportChange({
-        zoom: viewport.zoom,
+        ...viewport,
         panX: nextPanX,
         panY: nextPanY,
       });
@@ -1177,6 +1182,7 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
             {/* Center pillar glow */}
             <circle r={0.75} fill={towerColor} fillOpacity={0.85} />
             <text
+              transform={counterRotate}
               y={0.34}
               textAnchor="middle"
               fontSize={1.0}
@@ -1235,7 +1241,11 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
               strokeLinecap="round"
             />
             {ev.style === 'stretch' && (
-              <g transform={`translate(${(p1.x + p2.x) / 2}, ${(p1.y + p2.y) / 2})`}>
+              <g
+                transform={`translate(${(p1.x + p2.x) / 2}, ${(p1.y + p2.y) / 2})${
+                  counterRotate ? ` ${counterRotate}` : ''
+                }`}
+              >
                 <rect
                   x={-2.1}
                   y={-0.85}
@@ -1373,7 +1383,10 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
               strokeOpacity={0.75}
             />
             {pts.map((p, idx) => (
-              <g key={`wp-${idx}`} transform={`translate(${p.x}, ${p.y})`}>
+              <g
+                key={`wp-${idx}`}
+                transform={`translate(${p.x}, ${p.y})${counterRotate ? ` ${counterRotate}` : ''}`}
+              >
                 <circle r={0.55} fill="#0f172a" stroke={color} strokeWidth={0.18} />
                 <text
                   y={0.25}
@@ -1506,6 +1519,7 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
           strokeWidth={0.22}
         />
         <text
+          transform={counterRotate}
           y={0.35}
           textAnchor="middle"
           fontSize={1.05}
@@ -1556,103 +1570,105 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
           setDragState({ kind: 'actor', id: actor.def.id });
         }}
       >
-        {/* Highlight glow ring */}
-        {(isHighlighted || isSelected) && (
-          <circle
-            r={pr + 0.55}
-            fill="none"
-            stroke={isSelected ? '#38bdf8' : '#fde047'}
-            strokeWidth={0.28}
-            strokeDasharray={isSelected ? '0.6 0.35' : undefined}
-          />
-        )}
-
-        {/* Drop shadow */}
-        <circle cy={0.18} r={pr} fill="rgba(0,0,0,0.45)" />
-
-        {/* Player token */}
-        <circle
-          r={pr}
-          fill={color}
-          stroke="#f8fafc"
-          strokeWidth={isHighlighted ? 0.24 : 0.16}
-        />
-
-        {/* Role / Job label */}
-        <text
-          y={0.34}
-          textAnchor="middle"
-          fontSize={label.length >= 3 ? 0.78 : 0.92}
-          fontWeight="800"
-          fill="#ffffff"
-          style={{ pointerEvents: 'none', userSelect: 'none' }}
-        >
-          {label}
-        </text>
-
-        {/* Head markers above player */}
-        {headMarkers.map((hm, idx) => (
-          <g key={hm.id} transform={`translate(${idx * 1.4}, ${-pr - 1.15})`}>
-            <polygon
-              points="0,-0.85 0.75,0 0,0.85 -0.75,0"
-              fill={hm.markerColor}
-              stroke="#0f172a"
-              strokeWidth={0.15}
+        <g transform={counterRotate}>
+          {/* Highlight glow ring */}
+          {(isHighlighted || isSelected) && (
+            <circle
+              r={pr + 0.55}
+              fill="none"
+              stroke={isSelected ? '#38bdf8' : '#fde047'}
+              strokeWidth={0.28}
+              strokeDasharray={isSelected ? '0.6 0.35' : undefined}
             />
-            <text
-              y={0.28}
-              textAnchor="middle"
-              fontSize={0.82}
-              fontWeight="900"
-              fill="#0f172a"
-              style={{ pointerEvents: 'none', userSelect: 'none' }}
-            >
-              {hm.markerText}
-            </text>
-          </g>
-        ))}
+          )}
 
-        {/* Debuffs below player */}
-        {debuffs.length > 0 && (
-          <g transform={`translate(${-((debuffs.length - 1) * 1.15)}, ${pr + 1.05})`}>
-            {debuffs.map((db, idx) => (
-              <g key={db.id} transform={`translate(${idx * 2.3}, 0)`}>
-                <rect
-                  x={-1.05}
-                  y={-0.75}
-                  width={2.1}
-                  height={1.5}
-                  rx={0.3}
-                  fill="#0f172a"
-                  stroke={db.iconColor}
-                  strokeWidth={0.16}
-                />
-                <text
-                  x={-0.38}
-                  y={0.28}
-                  textAnchor="middle"
-                  fontSize={0.72}
-                  fontWeight="800"
-                  fill={db.iconColor}
-                  style={{ pointerEvents: 'none', userSelect: 'none' }}
-                >
-                  {db.shortLabel}
-                </text>
-                <text
-                  x={0.5}
-                  y={0.28}
-                  textAnchor="middle"
-                  fontSize={0.68}
-                  fontWeight="700"
-                  fill="#f8fafc"
-                  style={{ pointerEvents: 'none', userSelect: 'none' }}
-                >
-                  {Math.ceil(db.remainingSec)}
-                </text>
-              </g>
-            ))}
-          </g>
-        )}
+          {/* Drop shadow */}
+          <circle cy={0.18} r={pr} fill="rgba(0,0,0,0.45)" />
+
+          {/* Player token */}
+          <circle
+            r={pr}
+            fill={color}
+            stroke="#f8fafc"
+            strokeWidth={isHighlighted ? 0.24 : 0.16}
+          />
+
+          {/* Role / Job label */}
+          <text
+            y={0.34}
+            textAnchor="middle"
+            fontSize={label.length >= 3 ? 0.78 : 0.92}
+            fontWeight="800"
+            fill="#ffffff"
+            style={{ pointerEvents: 'none', userSelect: 'none' }}
+          >
+            {label}
+          </text>
+
+          {/* Head markers above player */}
+          {headMarkers.map((hm, idx) => (
+            <g key={hm.id} transform={`translate(${idx * 1.4}, ${-pr - 1.15})`}>
+              <polygon
+                points="0,-0.85 0.75,0 0,0.85 -0.75,0"
+                fill={hm.markerColor}
+                stroke="#0f172a"
+                strokeWidth={0.15}
+              />
+              <text
+                y={0.28}
+                textAnchor="middle"
+                fontSize={0.82}
+                fontWeight="900"
+                fill="#0f172a"
+                style={{ pointerEvents: 'none', userSelect: 'none' }}
+              >
+                {hm.markerText}
+              </text>
+            </g>
+          ))}
+
+          {/* Debuffs below player */}
+          {debuffs.length > 0 && (
+            <g transform={`translate(${-((debuffs.length - 1) * 1.15)}, ${pr + 1.05})`}>
+              {debuffs.map((db, idx) => (
+                <g key={db.id} transform={`translate(${idx * 2.3}, 0)`}>
+                  <rect
+                    x={-1.05}
+                    y={-0.75}
+                    width={2.1}
+                    height={1.5}
+                    rx={0.3}
+                    fill="#0f172a"
+                    stroke={db.iconColor}
+                    strokeWidth={0.16}
+                  />
+                  <text
+                    x={-0.38}
+                    y={0.28}
+                    textAnchor="middle"
+                    fontSize={0.72}
+                    fontWeight="800"
+                    fill={db.iconColor}
+                    style={{ pointerEvents: 'none', userSelect: 'none' }}
+                  >
+                    {db.shortLabel}
+                  </text>
+                  <text
+                    x={0.5}
+                    y={0.28}
+                    textAnchor="middle"
+                    fontSize={0.68}
+                    fontWeight="700"
+                    fill="#f8fafc"
+                    style={{ pointerEvents: 'none', userSelect: 'none' }}
+                  >
+                    {Math.ceil(db.remainingSec)}
+                  </text>
+                </g>
+              ))}
+            </g>
+          )}
+        </g>
       </g>
     );
   };
@@ -2631,6 +2647,7 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
         </marker>
       </defs>
 
+      <g ref={worldGroupRef} transform={rotation !== 0 ? `rotate(${rotation})` : undefined}>
       {/* Outer arena decorative frame */}
       {plan.arena.shape === 'circle' ? (
         <>
@@ -2695,18 +2712,50 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
 
       {/* Cardinal compass labels (N/E/S/W) */}
       <g style={{ pointerEvents: 'none', userSelect: 'none' }}>
-        <text x={0} y={-(r + 1.55)} textAnchor="middle" fontSize={1.8} fontWeight="800" fill="#f59e0b">
-          N
-        </text>
-        <text x={r + 1.95} y={0.55} textAnchor="middle" fontSize={1.45} fontWeight="700" fill="#64748b">
-          E
-        </text>
-        <text x={0} y={r + 2.55} textAnchor="middle" fontSize={1.45} fontWeight="700" fill="#64748b">
-          S
-        </text>
-        <text x={-(r + 1.95)} y={0.55} textAnchor="middle" fontSize={1.45} fontWeight="700" fill="#64748b">
-          W
-        </text>
+        <g transform={`translate(0, ${-(r + 2.05)})${counterRotate ? ` ${counterRotate}` : ''}`}>
+          <text
+            textAnchor="middle"
+            dominantBaseline="central"
+            fontSize={1.8}
+            fontWeight="800"
+            fill="#f59e0b"
+          >
+            N
+          </text>
+        </g>
+        <g transform={`translate(${r + 2.05}, 0)${counterRotate ? ` ${counterRotate}` : ''}`}>
+          <text
+            textAnchor="middle"
+            dominantBaseline="central"
+            fontSize={1.45}
+            fontWeight="700"
+            fill="#64748b"
+          >
+            E
+          </text>
+        </g>
+        <g transform={`translate(0, ${r + 2.05})${counterRotate ? ` ${counterRotate}` : ''}`}>
+          <text
+            textAnchor="middle"
+            dominantBaseline="central"
+            fontSize={1.45}
+            fontWeight="700"
+            fill="#64748b"
+          >
+            S
+          </text>
+        </g>
+        <g transform={`translate(${-(r + 2.05)}, 0)${counterRotate ? ` ${counterRotate}` : ''}`}>
+          <text
+            textAnchor="middle"
+            dominantBaseline="central"
+            fontSize={1.45}
+            fontWeight="700"
+            fill="#64748b"
+          >
+            W
+          </text>
+        </g>
       </g>
 
       {/* Field markers (A-D, 1-4) */}
@@ -2749,7 +2798,9 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
                 />
               )}
               <text
-                y={0.48}
+                transform={counterRotate}
+                dominantBaseline="central"
+                y={0.04}
                 textAnchor="middle"
                 fontSize={1.35}
                 fontWeight="800"
@@ -2788,7 +2839,9 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
       {/* Live Drag Value HUD */}
       {dragHud && (
         <g
-          transform={`translate(${dragHud.x}, ${dragHud.y - 1.9})`}
+          transform={`translate(${dragHud.x}, ${dragHud.y})${
+            counterRotate ? ` ${counterRotate}` : ''
+          } translate(0, -1.9)`}
           style={{ pointerEvents: 'none', userSelect: 'none' }}
         >
           <rect
@@ -2813,6 +2866,7 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
           </text>
         </g>
       )}
+      </g>
     </svg>
   );
 };
