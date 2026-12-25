@@ -68,6 +68,8 @@ export interface EvaluatedFrame {
 function applyEasing(t: number, easing: EasingType = 'easeInOut'): number {
   const clamped = Math.max(0, Math.min(1, t));
   switch (easing) {
+    case 'none':
+      return clamped >= 1 ? 1 : 0;
     case 'linear':
       return clamped;
     case 'easeOut':
@@ -87,6 +89,39 @@ export function lerpAngle(a: number, b: number, t: number): number {
 
 export function getSortedSteps(steps: TimelineStep[]): TimelineStep[] {
   return [...steps].sort((a, b) => a.time - b.time);
+}
+
+/**
+ * Returns the inclusive [startIdx, endIdx] step-index range of the segment
+ * containing `currentIdx`, where any step with `easing === 'none'` (after index 0)
+ * starts a new non-interpolated segment (scene cut).
+ */
+export function getStepSegmentBounds(
+  sortedSteps: TimelineStep[],
+  currentIdx: number
+): { startIdx: number; endIdx: number } {
+  if (sortedSteps.length === 0) {
+    return { startIdx: 0, endIdx: -1 };
+  }
+  const anchor = Math.max(0, Math.min(sortedSteps.length - 1, currentIdx));
+
+  let startIdx = 0;
+  for (let i = anchor; i >= 1; i--) {
+    if (sortedSteps[i].easing === 'none') {
+      startIdx = i;
+      break;
+    }
+  }
+
+  let endIdx = sortedSteps.length - 1;
+  for (let i = startIdx + 1; i < sortedSteps.length; i++) {
+    if (sortedSteps[i].easing === 'none') {
+      endIdx = i - 1;
+      break;
+    }
+  }
+
+  return { startIdx, endIdx };
 }
 
 /**
@@ -113,9 +148,11 @@ function findPoseAtOrBefore(
 function findPoseAfter(
   sortedSteps: TimelineStep[],
   stepIdx: number,
+  maxIdx: number,
   actorId: string
 ): { pose: ActorPose; time: number; easing?: EasingType } | null {
-  for (let i = stepIdx + 1; i < sortedSteps.length; i++) {
+  const limit = Math.min(maxIdx, sortedSteps.length - 1);
+  for (let i = stepIdx + 1; i <= limit; i++) {
     const pose = sortedSteps[i].actors[actorId];
     if (pose) {
       return {
@@ -147,16 +184,28 @@ export function evaluateFrame(plan: StrategyPlan, time: number): EvaluatedFrame 
       ? sortedSteps[currentIdx + 1]
       : null;
 
+  const { startIdx: segStartIdx, endIdx: segEndIdx } = getStepSegmentBounds(
+    sortedSteps,
+    currentIdx
+  );
+  const segStartTime = sortedSteps[segStartIdx]?.time ?? 0;
+
   const actors: Record<string, EvaluatedActor> = {};
 
   for (const def of plan.actors) {
-    const prev =
+    const rawPrev =
       currentIdx >= 0
         ? findPoseAtOrBefore(sortedSteps, currentIdx, def.id)
         : sortedSteps[0]?.actors[def.id]
           ? { pose: sortedSteps[0].actors[def.id], time: sortedSteps[0].time }
           : null;
-    const next = findPoseAfter(sortedSteps, Math.max(currentIdx, -1), def.id);
+    // If an actor was omitted on a segment-start cut step, clamp their hold start
+    // time to the segment start so interpolation does not jump mid-progress.
+    const prev =
+      rawPrev && currentIdx >= segStartIdx && rawPrev.time < segStartTime
+        ? { ...rawPrev, time: segStartTime }
+        : rawPrev;
+    const next = findPoseAfter(sortedSteps, Math.max(currentIdx, -1), segEndIdx, def.id);
 
     if (!prev && !next) {
       actors[def.id] = {
@@ -170,7 +219,7 @@ export function evaluateFrame(plan: StrategyPlan, time: number): EvaluatedFrame 
       continue;
     }
 
-    if (prev && next && next.time > prev.time && time >= prev.time) {
+    if (prev && next && next.time > prev.time && time >= prev.time && next.easing !== 'none') {
       const rawT = (time - prev.time) / (next.time - prev.time);
       const easedT = applyEasing(rawT, next.easing ?? 'easeInOut');
       const x = prev.pose.x + (next.pose.x - prev.pose.x) * easedT;
@@ -280,15 +329,51 @@ export function evaluateFrame(plan: StrategyPlan, time: number): EvaluatedFrame 
 }
 
 /**
- * Returns full trajectory points of a specific actor across all sorted steps.
+ * Returns trajectory points of a specific actor across sorted steps.
+ * When `time` is specified, limits waypoints to the segment containing `time`
+ * (split at steps with `easing === 'none'`).
  */
 export function getActorFullPath(
   plan: StrategyPlan,
-  actorId: string
+  actorId: string,
+  time?: number
 ): Array<{ x: number; y: number; time: number; stepTitle: string }> {
   const sorted = getSortedSteps(plan.steps);
+  if (sorted.length === 0) return [];
+
+  let startIdx = 0;
+  let endIdx = sorted.length - 1;
+
+  if (time !== undefined) {
+    let currentIdx = -1;
+    for (let i = 0; i < sorted.length; i++) {
+      if (sorted[i].time <= time + 1e-6) {
+        currentIdx = i;
+      } else {
+        break;
+      }
+    }
+    const bounds = getStepSegmentBounds(sorted, currentIdx);
+    startIdx = bounds.startIdx;
+    endIdx = bounds.endIdx;
+  }
+
   const pts: Array<{ x: number; y: number; time: number; stepTitle: string }> = [];
-  for (const step of sorted) {
+
+  if (startIdx > 0 && !sorted[startIdx].actors[actorId]) {
+    const inherited = findPoseAtOrBefore(sorted, startIdx - 1, actorId);
+    if (inherited && inherited.pose.visible !== false) {
+      pts.push({
+        x: inherited.pose.x,
+        y: inherited.pose.y,
+        time: sorted[startIdx].time,
+        stepTitle: sorted[startIdx].title,
+      });
+    }
+  }
+
+  for (let i = startIdx; i <= endIdx; i++) {
+    const step = sorted[i];
     const pose = step.actors[actorId];
     if (pose && pose.visible !== false) {
       pts.push({ x: pose.x, y: pose.y, time: step.time, stepTitle: step.title });

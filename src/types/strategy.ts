@@ -1,7 +1,7 @@
 export type ArenaShape = 'circle' | 'square';
 export type ArenaPattern = 'none' | 'grid' | 'rings' | 'tiles4x4' | 'radial8';
 export type ActorRole = 'tank' | 'healer' | 'dps';
-export type EasingType = 'linear' | 'easeInOut' | 'easeOut';
+export type EasingType = 'linear' | 'easeInOut' | 'easeOut' | 'none';
 
 export interface FieldMarker {
   id: string;

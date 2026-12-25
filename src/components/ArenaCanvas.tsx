@@ -1368,7 +1368,7 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
 
     // 1. If a specific actor is focused, draw their full timeline trajectory with numbered nodes
     if (focusActorId && frame.actors[focusActorId]) {
-      const pts = getActorFullPath(plan, focusActorId);
+      const pts = getActorFullPath(plan, focusActorId, frame.time);
       const color = getActorColor(frame.actors[focusActorId].def);
       if (pts.length > 1) {
         const d = pts.map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${p.x} ${p.y}`).join(' ');

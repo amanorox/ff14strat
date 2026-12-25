@@ -106,30 +106,47 @@ export const ViewSidebar: React.FC<ViewSidebarProps> = ({
           <div className="space-y-1">
             {sortedSteps.map((step, idx) => {
               const isCurrent = currentStep?.id === step.id;
+              const isCut = idx > 0 && step.easing === 'none';
               return (
-                <button
-                  key={step.id}
-                  onClick={() => onSelectStep(step)}
-                  className={`flex w-full items-center gap-2.5 rounded-lg border px-2.5 py-2 text-left transition ${
-                    isCurrent
-                      ? 'border-amber-500/50 bg-amber-500/15 text-white'
-                      : 'border-transparent bg-slate-950/50 text-slate-300 hover:border-slate-800 hover:bg-slate-800/60'
-                  }`}
-                >
-                  <span
-                    className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[10px] font-bold ${
-                      isCurrent ? 'bg-amber-400 text-slate-950' : 'bg-slate-800 text-slate-400'
+                <React.Fragment key={step.id}>
+                  {isCut && (
+                    <div className="my-1.5 flex items-center gap-2 px-1">
+                      <div className="h-px flex-1 border-t border-dashed border-cyan-500/40" />
+                      <span className="text-[9px] font-bold tracking-wider text-cyan-300/90">
+                        区切り（補間なし）
+                      </span>
+                      <div className="h-px flex-1 border-t border-dashed border-cyan-500/40" />
+                    </div>
+                  )}
+                  <button
+                    onClick={() => onSelectStep(step)}
+                    className={`flex w-full items-center gap-2.5 rounded-lg border px-2.5 py-2 text-left transition ${
+                      isCurrent
+                        ? 'border-amber-500/50 bg-amber-500/15 text-white'
+                        : isCut
+                          ? 'border-cyan-500/25 bg-cyan-950/25 text-slate-200 hover:border-cyan-400/50 hover:bg-cyan-950/45'
+                          : 'border-transparent bg-slate-950/50 text-slate-300 hover:border-slate-800 hover:bg-slate-800/60'
                     }`}
                   >
-                    {idx + 1}
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate text-xs font-semibold">{step.title}</div>
-                  </div>
-                  <span className="shrink-0 font-mono text-[11px] text-slate-400">
-                    {step.time.toFixed(1)}s
-                  </span>
-                </button>
+                    <span
+                      className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[10px] font-bold ${
+                        isCurrent
+                          ? 'bg-amber-400 text-slate-950'
+                          : isCut
+                            ? 'bg-cyan-900/90 text-cyan-200 ring-1 ring-cyan-400/50'
+                            : 'bg-slate-800 text-slate-400'
+                      }`}
+                    >
+                      {idx + 1}
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-xs font-semibold">{step.title}</div>
+                    </div>
+                    <span className="shrink-0 font-mono text-[11px] text-slate-400">
+                      {step.time.toFixed(1)}s
+                    </span>
+                  </button>
+                </React.Fragment>
               );
             })}
           </div>

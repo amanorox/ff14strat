@@ -198,13 +198,28 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
 
       {/* Interactive Scrubber + Step Markers + Event Bands */}
       <div className="relative pt-5 pb-1">
+        {/* Vertical scene-cut divider lines for easing === 'none' steps */}
+        {sortedSteps.map((step, idx) => {
+          if (idx === 0 || step.easing !== 'none') return null;
+          const pct = Math.max(0, Math.min(100, (step.time / duration) * 100));
+          return (
+            <div
+              key={`cut-line-${step.id}`}
+              style={{ left: `${pct}%` }}
+              className="pointer-events-none absolute top-5 bottom-1 z-10 border-l border-dashed border-cyan-400/60"
+            />
+          );
+        })}
+
         {/* Step pins row above scrubber */}
         <div ref={trackRef} className="pointer-events-none absolute top-0 right-0 left-0 h-5">
           {sortedSteps.map((step, idx) => {
             const pct = Math.max(0, Math.min(100, (step.time / duration) * 100));
             const isActive = step.id === activeStepId;
             const isDragging = draggingStepId === step.id;
+            const isCut = idx > 0 && step.easing === 'none';
             const canDrag = mode === 'edit' && Boolean(onMoveStepTime);
+            const cutLabel = isCut ? '［補間なし / 区切り］' : '';
             return (
               <button
                 key={step.id}
@@ -267,8 +282,8 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                 style={{ left: `${pct}%` }}
                 title={
                   canDrag
-                    ? `${step.time.toFixed(1)}s: ${step.title}（ドラッグで時刻移動）`
-                    : `${step.time.toFixed(1)}s: ${step.title}`
+                    ? `${step.time.toFixed(1)}s: ${step.title}${cutLabel}（ドラッグで時刻移動）`
+                    : `${step.time.toFixed(1)}s: ${step.title}${cutLabel}`
                 }
                 className={`pointer-events-auto absolute top-0 -translate-x-1/2 rounded px-1.5 py-0.5 text-[10px] font-bold transition ${
                   canDrag ? (isDragging ? 'cursor-grabbing' : 'cursor-grab') : 'cursor-pointer'
@@ -276,8 +291,12 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                   isDragging
                     ? 'z-30 scale-110 bg-amber-300 text-slate-950 ring-2 ring-sky-400 shadow-lg'
                     : isActive
-                      ? 'z-20 bg-amber-400 text-slate-950 shadow'
-                      : 'z-10 bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white'
+                      ? isCut
+                        ? 'z-20 bg-amber-400 text-slate-950 ring-2 ring-cyan-400 shadow'
+                        : 'z-20 bg-amber-400 text-slate-950 shadow'
+                      : isCut
+                        ? 'z-10 bg-cyan-950/90 text-cyan-200 ring-1 ring-cyan-400/70 hover:bg-cyan-900 hover:text-white'
+                        : 'z-10 bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white'
                 }`}
               >
                 {idx + 1}

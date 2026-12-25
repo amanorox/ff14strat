@@ -739,7 +739,13 @@ export const EditSidebar: React.FC<EditSidebarProps> = ({
                     <option value="easeInOut">Ease In-Out</option>
                     <option value="easeOut">Ease Out (KB)</option>
                     <option value="linear">Linear (等速)</option>
+                    <option value="none">None (補間なし / 区切り)</option>
                   </select>
+                  {activeStep.easing === 'none' && (
+                    <p className="mt-1 text-[10px] leading-relaxed text-cyan-300/90">
+                      直前ステップから補間せず瞬間切替し、軌跡表示もこのステップから新しい区間になります。
+                    </p>
+                  )}
                 </div>
 
                 <div>
@@ -856,25 +862,35 @@ export const EditSidebar: React.FC<EditSidebarProps> = ({
             <div>
               <div className="mb-1.5 text-[11px] font-bold text-slate-400">ステップ一覧</div>
               <div className="space-y-1">
-                {sortedSteps.map((s, idx) => (
-                  <button
-                    key={s.id}
-                    onClick={() => onSeek(s.time)}
-                    className={`flex w-full items-center justify-between rounded-md border px-2.5 py-1.5 text-left transition ${
-                      activeStep?.id === s.id
-                        ? 'border-amber-500/60 bg-amber-500/15 text-white'
-                        : 'border-slate-800 bg-slate-950/50 text-slate-300 hover:bg-slate-800'
-                    }`}
-                  >
-                    <span className="truncate">
-                      <span className="mr-1.5 font-mono text-amber-400">#{idx + 1}</span>
-                      {s.title}
-                    </span>
-                    <span className="ml-2 shrink-0 font-mono text-[11px] text-slate-400">
-                      {s.time.toFixed(1)}s
-                    </span>
-                  </button>
-                ))}
+                {sortedSteps.map((s, idx) => {
+                  const isCut = idx > 0 && s.easing === 'none';
+                  return (
+                    <button
+                      key={s.id}
+                      onClick={() => onSeek(s.time)}
+                      className={`flex w-full items-center justify-between rounded-md border px-2.5 py-1.5 text-left transition ${
+                        activeStep?.id === s.id
+                          ? 'border-amber-500/60 bg-amber-500/15 text-white'
+                          : isCut
+                            ? 'border-cyan-500/35 bg-cyan-950/30 text-slate-200 hover:bg-cyan-950/50'
+                            : 'border-slate-800 bg-slate-950/50 text-slate-300 hover:bg-slate-800'
+                      }`}
+                    >
+                      <span className="flex min-w-0 items-center gap-1.5 truncate">
+                        <span className="font-mono text-amber-400">#{idx + 1}</span>
+                        {isCut && (
+                          <span className="shrink-0 rounded border border-cyan-500/40 bg-cyan-500/15 px-1 py-0 text-[9px] font-bold text-cyan-300">
+                            区切り
+                          </span>
+                        )}
+                        <span className="truncate">{s.title}</span>
+                      </span>
+                      <span className="ml-2 shrink-0 font-mono text-[11px] text-slate-400">
+                        {s.time.toFixed(1)}s
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
           </div>
