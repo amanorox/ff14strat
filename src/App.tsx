@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowUp,
   Circle,
   Diamond,
@@ -9,11 +10,14 @@ import {
   FilePlus2,
   Film,
   Footprints,
+  Globe,
+  Loader2,
   Maximize2,
   Minus,
   MousePointer2,
   Redo2,
   RotateCcw,
+  Save,
   Shield,
   Square,
   Triangle,
@@ -53,11 +57,22 @@ import {
   createDefaultTextAnnotation,
   PlacementTool,
 } from './utils/annotations';
+import {
+  fetchRemoteStrategy,
+  getDataUrlParam,
+  removeDataUrlParam,
+} from './utils/remoteStrategy';
 import { isVideoExportSupported } from './utils/videoExport';
 
 const STORAGE_KEY = 'ff14strategy_plan_v1';
 const MAX_HISTORY = 60;
 const GITHUB_REPO_URL = 'https://github.com/amanorox/ff14strat';
+
+type RemoteDataState =
+  | { status: 'idle' }
+  | { status: 'loading'; url: string }
+  | { status: 'loaded'; url: string }
+  | { status: 'error'; url: string; message: string };
 
 interface PlanHistory {
   past: StrategyPlan[];
@@ -103,6 +118,12 @@ export function App() {
   const [clipboardAnnotation, setClipboardAnnotation] = useState<CanvasAnnotation | null>(null);
   const [isExportingVideo, setIsExportingVideo] = useState<boolean>(false);
   const [toast, setToast] = useState<string | null>(null);
+  const [remoteState, setRemoteState] = useState<RemoteDataState>(() => {
+    const dataUrl = getDataUrlParam();
+    return dataUrl ? { status: 'loading', url: dataUrl } : { status: 'idle' };
+  });
+
+  const isRemoteViewing = remoteState.status === 'loading' || remoteState.status === 'loaded';
 
   const toastTimerRef = useRef<number | null>(null);
   const dragActiveRef = useRef<boolean>(false);
@@ -426,14 +447,63 @@ export function App() {
     }
   }, [focusActorId, plan.actors]);
 
-  // Persist edits automatically to localStorage
+  // Load strategy JSON from `?data=<url>` query parameter in view-only (non-persisting) mode
   useEffect(() => {
+    const dataUrl = getDataUrlParam();
+    if (!dataUrl) return;
+
+    const controller = new AbortController();
+    setRemoteState({ status: 'loading', url: dataUrl });
+
+    fetchRemoteStrategy(dataUrl, controller.signal)
+      .then((res) => {
+        if (controller.signal.aborted) return;
+        if (!res.ok) {
+          setRemoteState({
+            status: 'error',
+            url: res.resolvedUrl ?? dataUrl,
+            message: res.error,
+          });
+          showToast(`外部JSON読込エラー: ${res.error}`);
+          return;
+        }
+        setHistory({
+          past: [],
+          present: res.plan,
+          future: [],
+        });
+        setMode('view');
+        setCurrentTime(0);
+        setIsPlaying(false);
+        setFocusActorId(null);
+        setSelection(null);
+        setPlacementTool(null);
+        setViewport(DEFAULT_VIEWPORT);
+        setRemoteState({ status: 'loaded', url: res.resolvedUrl });
+        showToast(`外部URLから「${res.plan.title}」を読み込みました（閲覧中）`);
+      })
+      .catch((err: unknown) => {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        if (controller.signal.aborted) return;
+        const msg = err instanceof Error ? err.message : '不明なエラーが発生しました。';
+        setRemoteState({ status: 'error', url: dataUrl, message: msg });
+        showToast(`外部JSON読込エラー: ${msg}`);
+      });
+
+    return () => {
+      controller.abort();
+    };
+  }, [showToast]);
+
+  // Persist edits automatically to localStorage (paused while viewing remote `?data=` JSON)
+  useEffect(() => {
+    if (isRemoteViewing) return;
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(plan));
     } catch {
       // ignore quota errors
     }
-  }, [plan]);
+  }, [plan, isRemoteViewing]);
 
   // Smooth requestAnimationFrame playback loop
   const lastTsRef = useRef<number | null>(null);
@@ -807,6 +877,30 @@ export function App() {
     });
   }, []);
 
+  const handleSaveRemoteToLocal = () => {
+    removeDataUrlParam();
+    setRemoteState({ status: 'idle' });
+    showToast('外部JSONをローカル保存に取り込みました');
+  };
+
+  const handleExitRemoteView = () => {
+    removeDataUrlParam();
+    const localPlan = loadInitialPlan();
+    setHistory({
+      past: [],
+      present: localPlan,
+      future: [],
+    });
+    setCurrentTime(0);
+    setIsPlaying(false);
+    setFocusActorId(null);
+    setSelection(null);
+    setPlacementTool(null);
+    setViewport(DEFAULT_VIEWPORT);
+    setRemoteState({ status: 'idle' });
+    showToast('ローカル保存データに戻りました');
+  };
+
   const handleImportFile = (file: File) => {
     const reader = new FileReader();
     reader.onload = () => {
@@ -815,6 +909,10 @@ export function App() {
       if (!res.valid || !res.plan) {
         showToast(`読込エラー: ${res.errors[0]}`);
         return;
+      }
+      if (remoteState.status !== 'idle') {
+        removeDataUrlParam();
+        setRemoteState({ status: 'idle' });
       }
       updatePlan(res.plan);
       setCurrentTime(0);
@@ -831,6 +929,10 @@ export function App() {
       '現在のステップ・ギミック・フィールド設定をすべて消去して新規作成しますか？\n（残しておきたい場合は、先に「保存」からJSONを書き出してください）'
     );
     if (!ok) return;
+    if (remoteState.status !== 'idle') {
+      removeDataUrlParam();
+      setRemoteState({ status: 'idle' });
+    }
     updatePlan(createEmptyStrategy());
     setCurrentTime(0);
     setIsPlaying(false);
@@ -842,6 +944,10 @@ export function App() {
   };
 
   const handleResetToSample = () => {
+    if (remoteState.status !== 'idle') {
+      removeDataUrlParam();
+      setRemoteState({ status: 'idle' });
+    }
     updatePlan(SAMPLE_STRATEGY);
     setCurrentTime(0);
     setIsPlaying(false);
@@ -1017,6 +1123,74 @@ export function App() {
           </a>
         </div>
       </header>
+
+      {/* Remote ?data= Status Banner */}
+      {remoteState.status === 'loading' && (
+        <div className="flex items-center gap-2 border-b border-sky-500/30 bg-sky-950/60 px-4 py-1.5 text-xs text-sky-200">
+          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-sky-400" />
+          <span className="shrink-0 font-semibold">外部JSONを読み込み中...</span>
+          <span className="min-w-0 truncate text-sky-300/80" title={remoteState.url}>
+            {remoteState.url}
+          </span>
+        </div>
+      )}
+
+      {remoteState.status === 'loaded' && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-950/45 px-4 py-1.5 text-xs text-amber-100">
+          <div className="flex min-w-0 flex-1 items-center gap-2">
+            <Globe className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+            <span className="shrink-0 rounded bg-amber-500/20 px-1.5 py-0.5 text-[11px] font-bold text-amber-300">
+              外部JSON閲覧中
+            </span>
+            <span className="min-w-0 truncate text-amber-200/85" title={remoteState.url}>
+              {remoteState.url}
+            </span>
+            <span className="hidden shrink-0 text-[11px] text-amber-200/70 lg:inline">
+              （自動保存OFF・ローカル保存データは保持されます）
+            </span>
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={handleSaveRemoteToLocal}
+              title="表示中の外部JSONを自分のローカル保存データとして取り込む"
+              className="flex items-center gap-1 rounded border border-amber-400/50 bg-amber-500/20 px-2 py-0.5 text-[11px] font-semibold text-amber-100 transition hover:bg-amber-500/30"
+            >
+              <Save className="h-3 w-3" />
+              ローカルに保存
+            </button>
+            <button
+              type="button"
+              onClick={handleExitRemoteView}
+              title="外部JSONの閲覧を終了してローカル保存データへ戻る"
+              className="flex items-center gap-1 rounded border border-slate-600 bg-slate-800/90 px-2 py-0.5 text-[11px] font-semibold text-slate-200 transition hover:bg-slate-700"
+            >
+              <RotateCcw className="h-3 w-3" />
+              ローカルデータに戻る
+            </button>
+          </div>
+        </div>
+      )}
+
+      {remoteState.status === 'error' && (
+        <div className="flex items-center justify-between gap-2 border-b border-rose-500/40 bg-rose-950/60 px-4 py-1.5 text-xs text-rose-200">
+          <div className="flex min-w-0 flex-1 items-center gap-2">
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-rose-400" />
+            <span className="truncate" title={`${remoteState.message} (${remoteState.url})`}>
+              <strong className="font-semibold">外部JSON読込エラー:</strong> {remoteState.message}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setRemoteState({ status: 'idle' })}
+            title="閉じる"
+            aria-label="エラー通知を閉じる"
+            className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-rose-300 transition hover:bg-rose-900/80 hover:text-white"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Role Focus Strip */}
       <div className="flex items-center gap-1.5 overflow-x-auto border-b border-slate-800/80 bg-slate-950/90 px-4 py-1.5">

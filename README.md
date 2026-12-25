@@ -82,6 +82,7 @@ npm run dev
 │   ├── utils/
 │   │   ├── svgGeometry.ts       # FF14 角度規約に基づく極座標・扇形/ドーナツ SVG パス計算
 │   │   ├── annotations.ts       # 図形・テキスト注釈のプリセットおよび初期値生成
+│   │   ├── remoteStrategy.ts    # URL クエリ `?data=` からの外部 JSON 取得・検証ユーティリティ
 │   │   └── videoExport.ts       # SVG ラスタライズ＋Canvas 描画＋MediaRecorder 動画出力
 │   └── data/
 │       └── sampleStrategy.ts    # 初回表示用サンプルデータ・新規作成テンプレート
