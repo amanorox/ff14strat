@@ -13,6 +13,7 @@ import {
   Globe,
   Loader2,
   Maximize2,
+  Menu,
   Minus,
   MousePointer2,
   Redo2,
@@ -117,6 +118,8 @@ export function App() {
   const [clipboardMechanics, setClipboardMechanics] = useState<MechanicEvent[]>([]);
   const [clipboardAnnotation, setClipboardAnnotation] = useState<CanvasAnnotation | null>(null);
   const [isExportingVideo, setIsExportingVideo] = useState<boolean>(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
+  const [mobilePanelCollapsed, setMobilePanelCollapsed] = useState<boolean>(false);
   const [toast, setToast] = useState<string | null>(null);
   const [remoteState, setRemoteState] = useState<RemoteDataState>(() => {
     const dataUrl = getDataUrlParam();
@@ -128,6 +131,28 @@ export function App() {
   const toastTimerRef = useRef<number | null>(null);
   const dragActiveRef = useRef<boolean>(false);
   const pasteCountRef = useRef<number>(0);
+  const mobileMenuRef = useRef<HTMLDivElement | null>(null);
+  const mobileFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!mobileMenuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (mobileMenuRef.current && !mobileMenuRef.current.contains(e.target as Node)) {
+        setMobileMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setMobileMenuOpen(false);
+      }
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [mobileMenuOpen]);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -958,12 +983,17 @@ export function App() {
   };
 
   const players = plan.actors.filter((a) => a.kind === 'player');
+  const isViewportModified =
+    Math.abs(viewport.zoom - 1) > 0.01 ||
+    Math.abs(viewport.panX) > 0.05 ||
+    Math.abs(viewport.panY) > 0.05 ||
+    Math.abs(viewport.rotation) > 0.01;
 
   return (
-    <div className="flex h-screen w-screen flex-col overflow-hidden bg-slate-950 text-slate-100">
+    <div className="flex h-dvh w-screen flex-col overflow-hidden bg-slate-950 text-slate-100">
       {/* Top Header Bar */}
-      <header className="flex items-center justify-between gap-2 border-b border-slate-800 bg-slate-900/95 px-3 py-1.5">
-        <div className="flex min-w-0 flex-1 items-center gap-2.5">
+      <header className="relative z-30 flex items-center justify-between gap-2 border-b border-slate-800 bg-slate-900/95 px-2.5 py-1.5 lg:px-3">
+        <div className="flex min-w-0 flex-1 items-center gap-2 lg:gap-2.5">
           <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-amber-400 to-orange-600 text-xs font-black text-slate-950 shadow">
             14
           </div>
@@ -975,8 +1005,8 @@ export function App() {
           </div>
         </div>
 
-        {/* Center: View / Edit Mode Switch + Display toggles */}
-        <div className="flex shrink-0 items-center gap-1.5">
+        {/* Desktop Center: View / Edit Mode Switch + Display toggles (unchanged at lg+) */}
+        <div className="hidden shrink-0 items-center gap-1.5 lg:flex">
           <div className="flex rounded-lg border border-slate-700 bg-slate-950 p-0.5">
             <button
               onClick={() => {
@@ -1057,8 +1087,8 @@ export function App() {
           )}
         </div>
 
-        {/* Right: New / JSON Import / Export / Sample Reset */}
-        <div className="flex shrink-0 items-center gap-1.5">
+        {/* Desktop Right: New / JSON Import / Export / Sample Reset (unchanged at lg+) */}
+        <div className="hidden shrink-0 items-center gap-1.5 lg:flex">
           <button
             onClick={handleCreateNew}
             title="すべて消去して新規作成"
@@ -1122,11 +1152,271 @@ export function App() {
             </svg>
           </a>
         </div>
+
+        {/* Mobile Quick Toggles & Menu Button (< lg) */}
+        <div ref={mobileMenuRef} className="relative flex shrink-0 items-center gap-1 lg:hidden">
+          {mode === 'edit' ? (
+            <>
+              <button
+                type="button"
+                onClick={handleUndo}
+                disabled={!canUndo}
+                aria-label="元に戻す"
+                className="flex h-7 w-7 items-center justify-center rounded-md border border-slate-700 bg-slate-800 text-slate-200 transition hover:bg-slate-700 disabled:opacity-35"
+              >
+                <Undo2 className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMode('view');
+                  setSelection(null);
+                  setPlacementTool(null);
+                }}
+                className="flex items-center gap-1 rounded-md bg-amber-500 px-2 py-1 text-[11px] font-bold text-slate-950 shadow"
+              >
+                <Eye className="h-3.5 w-3.5" />
+                再生へ
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={() => setShowJobNames((v) => !v)}
+                aria-label="ロール名とジョブ名を切替"
+                className={`flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition ${
+                  showJobNames
+                    ? 'border-amber-500/50 bg-amber-500/15 text-amber-300'
+                    : 'border-slate-700 bg-slate-800 text-slate-300'
+                }`}
+              >
+                <Shield className="h-3.5 w-3.5" />
+                {showJobNames ? 'ジョブ' : 'ロール'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowTrajectories((v) => !v)}
+                aria-label="移動軌跡の表示切替"
+                className={`flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition ${
+                  showTrajectories
+                    ? 'border-amber-500/50 bg-amber-500/15 text-amber-300'
+                    : 'border-slate-700 bg-slate-800 text-slate-300'
+                }`}
+              >
+                <Footprints className="h-3.5 w-3.5" />
+                軌跡
+              </button>
+            </>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setMobileMenuOpen((v) => !v)}
+            aria-label="メニューを開く"
+            aria-expanded={mobileMenuOpen}
+            className={`flex h-7 w-7 items-center justify-center rounded-md border transition ${
+              mobileMenuOpen
+                ? 'border-amber-400/60 bg-amber-500/20 text-amber-200'
+                : 'border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700'
+            }`}
+          >
+            {mobileMenuOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
+          </button>
+
+          <input
+            ref={mobileFileInputRef}
+            type="file"
+            accept=".json,application/json"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) handleImportFile(f);
+              e.target.value = '';
+            }}
+            className="hidden"
+          />
+
+          {/* Mobile Menu Popover */}
+          {mobileMenuOpen && (
+            <div className="absolute top-full right-0 z-40 mt-1.5 w-64 rounded-xl border border-slate-700/90 bg-slate-900/98 p-2 text-xs shadow-2xl backdrop-blur-md">
+              {/* Mode Switch */}
+              <div className="mb-2 border-b border-slate-800 pb-2">
+                <div className="mb-1.5 px-1 text-[10px] font-bold tracking-wider text-slate-400">
+                  表示モード
+                </div>
+                <div className="grid grid-cols-2 gap-1 rounded-lg border border-slate-800 bg-slate-950 p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMode('view');
+                      setSelection(null);
+                      setPlacementTool(null);
+                      setMobileMenuOpen(false);
+                    }}
+                    className={`flex items-center justify-center gap-1 rounded-md py-1.5 text-xs font-bold transition ${
+                      mode === 'view'
+                        ? 'bg-amber-500 text-slate-950 shadow'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    <Eye className="h-3.5 w-3.5" />
+                    再生
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMode('edit');
+                      setIsPlaying(false);
+                      setMobileMenuOpen(false);
+                    }}
+                    className={`flex items-center justify-center gap-1 rounded-md py-1.5 text-xs font-bold transition ${
+                      mode === 'edit'
+                        ? 'bg-sky-500 text-slate-950 shadow'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    <Edit3 className="h-3.5 w-3.5" />
+                    編集
+                  </button>
+                </div>
+                <p className="mt-1 px-1 text-[10px] text-slate-500">
+                  ※詳細な編集操作はPC画面での利用を推奨します
+                </p>
+                {mode === 'edit' && (
+                  <div className="mt-1.5 grid grid-cols-2 gap-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleUndo();
+                        setMobileMenuOpen(false);
+                      }}
+                      disabled={!canUndo}
+                      className="flex items-center justify-center gap-1 rounded-md border border-slate-700 bg-slate-800 py-1.5 text-[11px] font-medium text-slate-200 disabled:opacity-35"
+                    >
+                      <Undo2 className="h-3.5 w-3.5" />
+                      元に戻す
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleRedo();
+                        setMobileMenuOpen(false);
+                      }}
+                      disabled={!canRedo}
+                      className="flex items-center justify-center gap-1 rounded-md border border-slate-700 bg-slate-800 py-1.5 text-[11px] font-medium text-slate-200 disabled:opacity-35"
+                    >
+                      <Redo2 className="h-3.5 w-3.5" />
+                      やり直す
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* Quick View Actions */}
+              {isViewportModified && (
+                <div className="mb-2 border-b border-slate-800 pb-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleResetViewport();
+                      setMobileMenuOpen(false);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left font-medium text-amber-300 transition hover:bg-slate-800"
+                  >
+                    <Maximize2 className="h-3.5 w-3.5" />
+                    拡大・位置・回転をリセット
+                  </button>
+                </div>
+              )}
+
+              {/* File & Data Actions */}
+              <div className="space-y-0.5 border-b border-slate-800 pb-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    mobileFileInputRef.current?.click();
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left font-medium text-slate-200 transition hover:bg-slate-800"
+                >
+                  <Upload className="h-3.5 w-3.5 text-slate-400" />
+                  JSONファイルを読込
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleExportJson();
+                    setMobileMenuOpen(false);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left font-medium text-slate-200 transition hover:bg-slate-800"
+                >
+                  <Download className="h-3.5 w-3.5 text-slate-400" />
+                  JSONファイルを保存
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    handleStartVideoExport();
+                  }}
+                  disabled={isExportingVideo}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left font-medium text-amber-200 transition hover:bg-slate-800 disabled:opacity-45"
+                >
+                  <Film className="h-3.5 w-3.5 text-amber-400" />
+                  動画書き出し (WebM)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleResetToSample();
+                    setMobileMenuOpen(false);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left font-medium text-slate-300 transition hover:bg-slate-800"
+                >
+                  <RotateCcw className="h-3.5 w-3.5 text-slate-400" />
+                  サンプルデータに戻す
+                </button>
+              </div>
+
+              {/* Danger & External Link */}
+              <div className="mt-1.5 space-y-0.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    handleCreateNew();
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left font-medium text-rose-300 transition hover:bg-rose-500/15"
+                >
+                  <FilePlus2 className="h-3.5 w-3.5" />
+                  すべて消去して新規作成
+                </button>
+                <a
+                  href={GITHUB_REPO_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={() => setMobileMenuOpen(false)}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left font-medium text-slate-300 transition hover:bg-slate-800 hover:text-white"
+                >
+                  <svg
+                    viewBox="0 0 24 24"
+                    fill="currentColor"
+                    aria-hidden="true"
+                    className="h-3.5 w-3.5"
+                  >
+                    <path d="M12 0.297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12" />
+                  </svg>
+                  GitHubリポジトリを開く
+                </a>
+              </div>
+            </div>
+          )}
+        </div>
       </header>
 
       {/* Remote ?data= Status Banner */}
       {remoteState.status === 'loading' && (
-        <div className="flex items-center gap-2 border-b border-sky-500/30 bg-sky-950/60 px-4 py-1.5 text-xs text-sky-200">
+        <div className="flex items-center gap-2 border-b border-sky-500/30 bg-sky-950/60 px-2.5 py-1.5 text-xs text-sky-200 lg:px-4">
           <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-sky-400" />
           <span className="shrink-0 font-semibold">外部JSONを読み込み中...</span>
           <span className="min-w-0 truncate text-sky-300/80" title={remoteState.url}>
@@ -1136,13 +1426,16 @@ export function App() {
       )}
 
       {remoteState.status === 'loaded' && (
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-950/45 px-4 py-1.5 text-xs text-amber-100">
-          <div className="flex min-w-0 flex-1 items-center gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-amber-500/30 bg-amber-950/45 px-2.5 py-1.5 text-xs text-amber-100 lg:gap-2 lg:px-4">
+          <div className="flex min-w-0 flex-1 items-center gap-1.5 lg:gap-2">
             <Globe className="h-3.5 w-3.5 shrink-0 text-amber-400" />
             <span className="shrink-0 rounded bg-amber-500/20 px-1.5 py-0.5 text-[11px] font-bold text-amber-300">
               外部JSON閲覧中
             </span>
-            <span className="min-w-0 truncate text-amber-200/85" title={remoteState.url}>
+            <span
+              className="hidden min-w-0 truncate text-amber-200/85 sm:inline"
+              title={remoteState.url}
+            >
               {remoteState.url}
             </span>
             <span className="hidden shrink-0 text-[11px] text-amber-200/70 lg:inline">
@@ -1157,7 +1450,8 @@ export function App() {
               className="flex items-center gap-1 rounded border border-amber-400/50 bg-amber-500/20 px-2 py-0.5 text-[11px] font-semibold text-amber-100 transition hover:bg-amber-500/30"
             >
               <Save className="h-3 w-3" />
-              ローカルに保存
+              <span className="sm:hidden">保存</span>
+              <span className="hidden sm:inline">ローカルに保存</span>
             </button>
             <button
               type="button"
@@ -1166,14 +1460,15 @@ export function App() {
               className="flex items-center gap-1 rounded border border-slate-600 bg-slate-800/90 px-2 py-0.5 text-[11px] font-semibold text-slate-200 transition hover:bg-slate-700"
             >
               <RotateCcw className="h-3 w-3" />
-              ローカルデータに戻る
+              <span className="sm:hidden">戻る</span>
+              <span className="hidden sm:inline">ローカルデータに戻る</span>
             </button>
           </div>
         </div>
       )}
 
       {remoteState.status === 'error' && (
-        <div className="flex items-center justify-between gap-2 border-b border-rose-500/40 bg-rose-950/60 px-4 py-1.5 text-xs text-rose-200">
+        <div className="flex items-center justify-between gap-2 border-b border-rose-500/40 bg-rose-950/60 px-2.5 py-1.5 text-xs text-rose-200 lg:px-4">
           <div className="flex min-w-0 flex-1 items-center gap-2">
             <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-rose-400" />
             <span className="truncate" title={`${remoteState.message} (${remoteState.url})`}>
@@ -1193,13 +1488,13 @@ export function App() {
       )}
 
       {/* Role Focus Strip */}
-      <div className="flex items-center gap-1.5 overflow-x-auto border-b border-slate-800/80 bg-slate-950/90 px-4 py-1.5">
-        <span className="mr-1 shrink-0 text-[11px] font-semibold text-slate-400">
+      <div className="flex items-center gap-1.5 overflow-x-auto border-b border-slate-800/80 bg-slate-950/90 px-2.5 py-1.5 lg:px-4">
+        <span className="mr-0.5 shrink-0 text-[11px] font-semibold text-slate-400 lg:mr-1">
           ロール強調:
         </span>
         <button
           onClick={() => setFocusActorId(null)}
-          className={`shrink-0 rounded-full px-2.5 py-0.5 text-xs font-bold transition ${
+          className={`shrink-0 rounded-full px-2.5 py-1 text-xs font-bold transition lg:py-0.5 ${
             focusActorId === null
               ? 'bg-slate-200 text-slate-950'
               : 'bg-slate-800 text-slate-400 hover:bg-slate-700 hover:text-white'
@@ -1218,7 +1513,7 @@ export function App() {
                 borderColor: isFocused ? '#fde047' : `${color}66`,
                 backgroundColor: isFocused ? color : `${color}22`,
               }}
-              className={`shrink-0 rounded-full border px-2.5 py-0.5 text-xs font-bold transition ${
+              className={`shrink-0 rounded-full border px-2.5 py-1 text-xs font-bold transition lg:py-0.5 ${
                 isFocused ? 'text-white shadow' : 'text-slate-200 hover:brightness-125'
               }`}
             >
@@ -1228,10 +1523,10 @@ export function App() {
         })}
       </div>
 
-      {/* Main Workspace */}
-      <div className="flex min-h-0 flex-1 overflow-hidden">
-        {/* Left: Arena Viewport + Timeline */}
-        <div className="flex min-w-0 flex-1 flex-col">
+      {/* Main Workspace: vertical stack on mobile (< lg), horizontal split on PC (lg+) */}
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden lg:flex-row">
+        {/* Top (mobile) / Left (desktop): Arena Viewport + Timeline */}
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           <div className="relative min-h-0 flex-1 overflow-hidden bg-[radial-gradient(circle_at_center,_#172033_0%,_#020617_75%)]">
             {/* Main 2D SVG Arena */}
             <div className="h-full w-full">
@@ -1268,12 +1563,12 @@ export function App() {
             </div>
 
             {/* Boss Cast Bar Overlay */}
-            <CastBarOverlay frame={frame} />
+            <CastBarOverlay frame={frame} hasLeftToolbar={mode === 'edit'} />
 
             {/* Edit mode badge & Floating Shape/Text Placement Toolbar */}
             {mode === 'edit' && (
               <>
-                <div className="pointer-events-none absolute top-3 left-3 z-10 rounded-md border border-sky-400/40 bg-sky-950/85 px-2.5 py-1 text-[11px] font-semibold text-sky-200 backdrop-blur-sm">
+                <div className="pointer-events-none absolute top-3 left-3 z-10 hidden rounded-md border border-sky-400/40 bg-sky-950/85 px-2.5 py-1 text-[11px] font-semibold text-sky-200 backdrop-blur-sm lg:block">
                   {placementTool
                     ? `配置モード: キャンバス上の任意の位置をクリックして${
                         placementTool.kind === 'text' ? 'テキスト' : 'シェイプ'
@@ -1281,12 +1576,25 @@ export function App() {
                     : '編集モード: クリック選択（Ctrl+クリックでギミック複数選択 / Deleteで削除 / ドラッグで移動）'}
                 </div>
 
-                <div className="absolute top-12 left-3 z-10 flex flex-col gap-1 rounded-lg border border-slate-700/80 bg-slate-950/90 p-1 shadow-lg backdrop-blur-sm">
+                {placementTool && (
+                  <div className="absolute top-2 left-12 z-10 flex items-center gap-1.5 rounded-md border border-sky-400/40 bg-sky-950/90 px-2 py-1 text-[11px] font-semibold text-sky-200 backdrop-blur-sm lg:hidden">
+                    <span>タップで配置</span>
+                    <button
+                      type="button"
+                      onClick={() => setPlacementTool(null)}
+                      className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-white"
+                    >
+                      解除
+                    </button>
+                  </div>
+                )}
+
+                <div className="absolute top-2 left-2 z-10 flex max-h-[calc(100%-1rem)] flex-col gap-1 overflow-y-auto rounded-lg border border-slate-700/80 bg-slate-950/90 p-1 shadow-lg backdrop-blur-sm lg:top-12 lg:left-3 lg:max-h-none lg:overflow-visible">
                   <button
                     type="button"
                     onClick={() => setPlacementTool(null)}
                     title="選択・移動ツール (Esc)"
-                    className={`flex h-7 w-7 items-center justify-center rounded transition ${
+                    className={`flex h-7 w-7 shrink-0 items-center justify-center rounded transition ${
                       placementTool === null
                         ? 'bg-sky-500 text-slate-950 shadow'
                         : 'text-slate-300 hover:bg-slate-800 hover:text-white'
@@ -1294,7 +1602,7 @@ export function App() {
                   >
                     <MousePointer2 className="h-3.5 w-3.5" />
                   </button>
-                  <div className="my-0.5 h-px bg-slate-800" />
+                  <div className="my-0.5 h-px shrink-0 bg-slate-800" />
                   {(
                     [
                       { shape: 'circle', label: '円 (○) を配置', icon: Circle },
@@ -1315,7 +1623,7 @@ export function App() {
                           setPlacementTool(active ? null : { kind: 'shape', shape })
                         }
                         title={label}
-                        className={`flex h-7 w-7 items-center justify-center rounded transition ${
+                        className={`flex h-7 w-7 shrink-0 items-center justify-center rounded transition ${
                           active
                             ? 'bg-amber-400 text-slate-950 shadow'
                             : 'text-slate-300 hover:bg-slate-800 hover:text-white'
@@ -1325,14 +1633,14 @@ export function App() {
                       </button>
                     );
                   })}
-                  <div className="my-0.5 h-px bg-slate-800" />
+                  <div className="my-0.5 h-px shrink-0 bg-slate-800" />
                   <button
                     type="button"
                     onClick={() =>
                       setPlacementTool(placementTool?.kind === 'text' ? null : { kind: 'text' })
                     }
                     title="テキストを配置"
-                    className={`flex h-7 w-7 items-center justify-center rounded transition ${
+                    className={`flex h-7 w-7 shrink-0 items-center justify-center rounded transition ${
                       placementTool?.kind === 'text'
                         ? 'bg-amber-400 text-slate-950 shadow'
                         : 'text-slate-300 hover:bg-slate-800 hover:text-white'
@@ -1345,10 +1653,10 @@ export function App() {
             )}
 
             {/* Zoom, Pan & 360° Rotation Controls Overlay */}
-            <div className="absolute top-3 right-3 z-10 flex flex-col items-end gap-1.5">
+            <div className="absolute top-2 right-2 z-10 flex origin-top-right scale-90 flex-col items-end gap-1.5 lg:top-3 lg:right-3 lg:scale-100">
               <div
                 className="flex items-center gap-0.5 rounded-lg border border-slate-700/80 bg-slate-950/85 p-1 shadow-lg backdrop-blur-sm"
-                title="ホイールで拡大縮小 / ドラッグ（背景・中ボタン・右ボタン）で画面移動"
+                title="ホイールまたはピンチ操作で拡大縮小 / ドラッグで画面移動"
               >
                 <button
                   type="button"
@@ -1364,10 +1672,7 @@ export function App() {
                   onClick={handleResetViewport}
                   title="クリックで表示位置・倍率・回転をリセット"
                   className={`min-w-[3.2rem] rounded px-1.5 py-0.5 font-mono text-[11px] font-bold transition ${
-                    Math.abs(viewport.zoom - 1) > 0.01 ||
-                    Math.abs(viewport.panX) > 0.05 ||
-                    Math.abs(viewport.panY) > 0.05 ||
-                    Math.abs(viewport.rotation) > 0.01
+                    isViewportModified
                       ? 'text-amber-300 hover:bg-slate-800'
                       : 'text-slate-300 hover:bg-slate-800 hover:text-white'
                   }`}
@@ -1383,10 +1688,7 @@ export function App() {
                 >
                   <ZoomIn className="h-3.5 w-3.5" />
                 </button>
-                {(Math.abs(viewport.zoom - 1) > 0.01 ||
-                  Math.abs(viewport.panX) > 0.05 ||
-                  Math.abs(viewport.panY) > 0.05 ||
-                  Math.abs(viewport.rotation) > 0.01) && (
+                {isViewportModified && (
                   <button
                     type="button"
                     onClick={handleResetViewport}
@@ -1406,20 +1708,24 @@ export function App() {
               />
             </div>
 
-            {/* Bottom step subtitle overlay inside canvas for quick reading */}
+            {/* Bottom step subtitle overlay: always shown on PC; on mobile shown when bottom panel is collapsed */}
             {frame.currentStep && (
-              <div className="pointer-events-none absolute right-4 bottom-2 left-4 flex justify-center">
-                <div className="max-w-2xl rounded-lg border border-slate-700/70 bg-slate-950/85 px-4 py-1.5 text-center shadow-lg backdrop-blur-sm">
-                  <span className="mr-2 text-xs font-bold text-amber-300">
+              <div
+                className={`pointer-events-none absolute right-2 bottom-2 left-2 justify-center lg:right-4 lg:left-4 ${
+                  mobilePanelCollapsed ? 'flex' : 'hidden lg:flex'
+                }`}
+              >
+                <div className="max-w-2xl rounded-lg border border-slate-700/70 bg-slate-950/85 px-3 py-1 text-center shadow-lg backdrop-blur-sm lg:px-4 lg:py-1.5">
+                  <span className="mr-2 text-[11px] font-bold text-amber-300 lg:text-xs">
                     {frame.currentStep.title}
                   </span>
                   {focusActorId && frame.currentStep.roleNotes?.[focusActorId] ? (
-                    <span className="text-xs text-amber-100">
+                    <span className="text-[11px] text-amber-100 lg:text-xs">
                       [{focusActorId}] {frame.currentStep.roleNotes[focusActorId]}
                     </span>
                   ) : (
                     frame.currentStep.description && (
-                      <span className="text-xs text-slate-300">
+                      <span className="text-[11px] text-slate-300 lg:text-xs">
                         {frame.currentStep.description}
                       </span>
                     )
@@ -1454,7 +1760,7 @@ export function App() {
           />
         </div>
 
-        {/* Right Sidebar: View narration OR Edit inspector */}
+        {/* Bottom (mobile) / Right (desktop) Sidebar: View narration OR Edit inspector */}
         {mode === 'view' ? (
           <ViewSidebar
             plan={plan}
@@ -1462,6 +1768,8 @@ export function App() {
             focusActorId={focusActorId}
             onFocusActor={setFocusActorId}
             onSelectStep={handleSelectStep}
+            mobileCollapsed={mobilePanelCollapsed}
+            onToggleMobileCollapsed={() => setMobilePanelCollapsed((v) => !v)}
           />
         ) : (
           <EditSidebar
@@ -1484,6 +1792,8 @@ export function App() {
             onPasteMechanic={handlePasteMechanic}
             onDeleteSelectedMechanics={handleDeleteSelectedMechanics}
             canPasteMechanic={clipboardMechanics.length > 0}
+            mobileCollapsed={mobilePanelCollapsed}
+            onToggleMobileCollapsed={() => setMobilePanelCollapsed((v) => !v)}
           />
         )}
       </div>
@@ -1514,7 +1824,7 @@ export function App() {
 
       {/* Toast Notification */}
       {toast && (
-        <div className="pointer-events-none fixed right-6 bottom-6 z-50 rounded-lg border border-amber-400/50 bg-slate-900 px-4 py-2 text-xs font-semibold text-amber-200 shadow-xl">
+        <div className="pointer-events-none fixed right-3 bottom-4 left-3 z-50 rounded-lg border border-amber-400/50 bg-slate-900 px-4 py-2 text-center text-xs font-semibold text-amber-200 shadow-xl sm:right-6 sm:bottom-6 sm:left-auto sm:text-left">
           {toast}
         </div>
       )}

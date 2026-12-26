@@ -218,6 +218,15 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
   viewportRef.current = viewport;
   const [dragState, setDragState] = useState<DragState>(null);
   const [dragHud, setDragHud] = useState<DragHud | null>(null);
+  const activeTouchPointersRef = useRef<Map<number, { clientX: number; clientY: number }>>(
+    new Map()
+  );
+  const pinchStateRef = useRef<{
+    startDist: number;
+    startZoom: number;
+    anchorX: number;
+    anchorY: number;
+  } | null>(null);
 
   const r = plan.arena.radius;
   const pad = r * 0.42;
@@ -300,7 +309,73 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
     }
   };
 
+  const beginPinchIfReady = (): boolean => {
+    const svg = svgRef.current;
+    if (!svg || activeTouchPointersRef.current.size < 2) return false;
+    const pts = Array.from(activeTouchPointersRef.current.values());
+    const p1 = pts[0];
+    const p2 = pts[1];
+    const dist = Math.hypot(p2.clientX - p1.clientX, p2.clientY - p1.clientY);
+    const rect = svg.getBoundingClientRect();
+    const minDim = Math.min(rect.width, rect.height);
+    if (minDim <= 0 || dist < 1) return false;
+
+    const current = viewportRef.current;
+    const centerX = rect.left + rect.width / 2;
+    const centerY = rect.top + rect.height / 2;
+    const midX = (p1.clientX + p2.clientX) / 2;
+    const midY = (p1.clientY + p2.clientY) / 2;
+    const worldPerPx = viewSize / (minDim * current.zoom);
+
+    pinchStateRef.current = {
+      startDist: dist,
+      startZoom: current.zoom,
+      anchorX: current.panX + (midX - centerX) * worldPerPx,
+      anchorY: current.panY + (midY - centerY) * worldPerPx,
+    };
+    return true;
+  };
+
   const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (e.pointerType === 'touch' && activeTouchPointersRef.current.has(e.pointerId)) {
+      activeTouchPointersRef.current.set(e.pointerId, {
+        clientX: e.clientX,
+        clientY: e.clientY,
+      });
+      if (activeTouchPointersRef.current.size >= 2) {
+        if (!pinchStateRef.current && !beginPinchIfReady()) {
+          return;
+        }
+        const pinch = pinchStateRef.current;
+        const svg = svgRef.current;
+        if (!pinch || !svg) return;
+        const pts = Array.from(activeTouchPointersRef.current.values());
+        const p1 = pts[0];
+        const p2 = pts[1];
+        const dist = Math.hypot(p2.clientX - p1.clientX, p2.clientY - p1.clientY);
+        const rect = svg.getBoundingClientRect();
+        const minDim = Math.min(rect.width, rect.height);
+        if (minDim <= 0 || dist < 1) return;
+
+        const nextZoom = clamp(pinch.startZoom * (dist / pinch.startDist), MIN_ZOOM, MAX_ZOOM);
+        const centerX = rect.left + rect.width / 2;
+        const centerY = rect.top + rect.height / 2;
+        const midX = (p1.clientX + p2.clientX) / 2;
+        const midY = (p1.clientY + p2.clientY) / 2;
+        const nextWorldPerPx = viewSize / (minDim * nextZoom);
+        const nextPanX = clamp(pinch.anchorX - (midX - centerX) * nextWorldPerPx, -maxPan, maxPan);
+        const nextPanY = clamp(pinch.anchorY - (midY - centerY) * nextWorldPerPx, -maxPan, maxPan);
+
+        onViewportChange({
+          ...viewportRef.current,
+          zoom: nextZoom,
+          panX: nextPanX,
+          panY: nextPanY,
+        });
+        return;
+      }
+    }
+
     if (!dragState) return;
 
     if (dragState.kind === 'pan') {
@@ -722,6 +797,44 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
   };
 
   const handlePointerUp = (e?: React.PointerEvent<SVGSVGElement>) => {
+    if (e && e.pointerType === 'touch') {
+      activeTouchPointersRef.current.delete(e.pointerId);
+      if (svgRef.current?.hasPointerCapture?.(e.pointerId)) {
+        try {
+          svgRef.current.releasePointerCapture(e.pointerId);
+        } catch {
+          // ignore
+        }
+      }
+      if (pinchStateRef.current) {
+        if (activeTouchPointersRef.current.size >= 2) {
+          beginPinchIfReady();
+          return;
+        }
+        pinchStateRef.current = null;
+        if (activeTouchPointersRef.current.size === 1) {
+          const [remainingId, remainingPt] = Array.from(
+            activeTouchPointersRef.current.entries()
+          )[0];
+          capturePointer(remainingId);
+          const current = viewportRef.current;
+          setDragState({
+            kind: 'pan',
+            button: 0,
+            startClientX: remainingPt.clientX,
+            startClientY: remainingPt.clientY,
+            startPanX: current.panX,
+            startPanY: current.panY,
+            moved: true,
+          });
+          return;
+        }
+        setDragState(null);
+        setDragHud(null);
+        return;
+      }
+    }
+
     if (dragState) {
       if (dragState.kind === 'pan') {
         if (!dragState.moved) {
@@ -2579,6 +2692,25 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
       preserveAspectRatio="xMidYMid meet"
       className={`h-full w-full select-none touch-none ${svgCursorClass}`}
       onPointerDownCapture={(e) => {
+        if (e.pointerType === 'touch') {
+          activeTouchPointersRef.current.set(e.pointerId, {
+            clientX: e.clientX,
+            clientY: e.clientY,
+          });
+          if (activeTouchPointersRef.current.size >= 2) {
+            e.stopPropagation();
+            for (const pid of activeTouchPointersRef.current.keys()) {
+              capturePointer(pid);
+            }
+            if (dragState && dragState.kind !== 'pan') {
+              onDragEnd?.();
+            }
+            setDragState(null);
+            setDragHud(null);
+            beginPinchIfReady();
+            return;
+          }
+        }
         if (mode === 'edit' && placementTool !== null && e.button === 0) {
           e.stopPropagation();
           const world = clientToWorld(e.clientX, e.clientY, false);
@@ -2592,6 +2724,7 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
       onPointerUp={handlePointerUp}
       onPointerCancel={handlePointerUp}
       onPointerLeave={(e) => {
+        if (e.pointerType === 'touch' || pinchStateRef.current) return;
         if (!dragState || dragState.kind !== 'pan') {
           handlePointerUp(e);
         }

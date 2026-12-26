@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import {
   Check,
+  ChevronDown,
+  ChevronUp,
   ClipboardPaste,
   Code2,
   Copy,
@@ -64,6 +66,8 @@ interface EditSidebarProps {
   onPasteMechanic: () => void;
   onDeleteSelectedMechanics: () => void;
   canPasteMechanic: boolean;
+  mobileCollapsed?: boolean;
+  onToggleMobileCollapsed?: () => void;
 }
 
 const FIELD_MARKER_PRESETS: Array<{
@@ -436,6 +440,8 @@ export const EditSidebar: React.FC<EditSidebarProps> = ({
   onPasteMechanic,
   onDeleteSelectedMechanics,
   canPasteMechanic,
+  mobileCollapsed = false,
+  onToggleMobileCollapsed,
 }) => {
   const [tab, setTab] = useState<EditTab>('step');
   const [newMechanicColor, setNewMechanicColor] = useState<string | null>(null);
@@ -652,9 +658,47 @@ export const EditSidebar: React.FC<EditSidebarProps> = ({
   const actorOptions = plan.actors.map((a) => ({ id: a.id, label: `${a.name} (${a.id})` }));
 
   return (
-    <aside className="flex h-full w-80 shrink-0 flex-col border-l border-slate-800 bg-slate-900/90 xl:w-96">
+    <aside
+      className={`flex w-full shrink-0 flex-col border-t border-slate-800 bg-slate-900/95 lg:h-full lg:max-h-none lg:min-h-0 lg:w-80 lg:border-t-0 lg:border-l lg:bg-slate-900/90 xl:w-96 ${
+        mobileCollapsed ? 'h-auto' : 'h-[40dvh] max-h-[380px] min-h-[200px]'
+      }`}
+    >
+      {/* Mobile-only Edit Panel Collapse Header */}
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-800 bg-slate-950/80 px-2.5 py-1.5 lg:hidden">
+        <div className="flex items-center gap-1.5 text-xs font-bold text-sky-300">
+          <span>編集パネル</span>
+          <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-medium text-slate-400">
+            PC推奨
+          </span>
+        </div>
+        {onToggleMobileCollapsed && (
+          <button
+            type="button"
+            onClick={onToggleMobileCollapsed}
+            aria-label={mobileCollapsed ? '編集パネルを開く' : '編集パネルを折りたたむ'}
+            className="flex items-center gap-1 rounded-md border border-slate-700/80 bg-slate-900 px-2 py-1 text-[11px] font-semibold text-slate-300 transition hover:bg-slate-800 hover:text-white"
+          >
+            {mobileCollapsed ? (
+              <>
+                <ChevronUp className="h-3.5 w-3.5 text-sky-300" />
+                開く
+              </>
+            ) : (
+              <>
+                <ChevronDown className="h-3.5 w-3.5" />
+                閉じる
+              </>
+            )}
+          </button>
+        )}
+      </div>
+
       {/* Tabs */}
-      <div className="grid grid-cols-6 border-b border-slate-800 bg-slate-950/70 p-1">
+      <div
+        className={`${
+          mobileCollapsed ? 'hidden lg:grid' : 'grid'
+        } shrink-0 grid-cols-6 border-b border-slate-800 bg-slate-950/70 p-1`}
+      >
         {(
           [
             { id: 'step', label: 'ステップ', icon: Layers },
@@ -681,7 +725,11 @@ export const EditSidebar: React.FC<EditSidebarProps> = ({
       </div>
 
       {/* Tab Body */}
-      <div className="flex-1 overflow-y-auto p-3.5 text-xs">
+      <div
+        className={`${
+          mobileCollapsed ? 'hidden lg:block' : 'block'
+        } min-h-0 flex-1 overflow-y-auto p-3.5 text-xs`}
+      >
         {/* === STEP TAB === */}
         {tab === 'step' && (
           <div className="space-y-4">
