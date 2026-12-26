@@ -88,6 +88,12 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
     }
   };
 
+  const cycleRate = () => {
+    const idx = RATES.indexOf(playbackRate);
+    const next = RATES[(idx + 1) % RATES.length];
+    onChangeRate(next);
+  };
+
   // Summary track bars: casts and non-debuff primary mechanics
   const castBands = plan.mechanics.filter((m) => m.type === 'cast');
   const gimmickBands = plan.mechanics
@@ -95,10 +101,10 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
     .slice(0, 12);
 
   return (
-    <div className="border-t border-slate-800 bg-slate-900/95 px-4 py-2.5 select-none">
+    <div className="shrink-0 border-t border-slate-800 bg-slate-900/95 px-3.5 py-2 select-none lg:px-4 lg:py-2.5">
       {/* Top controls row */}
-      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5">
+      <div className="mb-1.5 flex flex-wrap items-center justify-between gap-1.5 lg:mb-2 lg:gap-2">
+        <div className="flex items-center gap-1 lg:gap-1.5">
           <button
             onClick={() => onSeek(0)}
             title="先頭に戻る"
@@ -116,10 +122,17 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
           <button
             onClick={onTogglePlay}
             title={isPlaying ? '一時停止 (Space)' : '再生 (Space)'}
-            className="flex items-center gap-1.5 rounded-md bg-amber-500 px-3 py-1.5 text-xs font-bold text-slate-950 shadow transition hover:bg-amber-400"
+            className="flex items-center gap-1 rounded-md bg-amber-500 px-2.5 py-1.5 text-xs font-bold text-slate-950 shadow transition hover:bg-amber-400 lg:gap-1.5 lg:px-3"
           >
             {isPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
-            {isPlaying ? '一時停止' : '再生'}
+            {isPlaying ? (
+              <>
+                <span className="sm:hidden">停止</span>
+                <span className="hidden sm:inline">一時停止</span>
+              </>
+            ) : (
+              '再生'
+            )}
           </button>
           <button
             onClick={jumpNextStep}
@@ -129,7 +142,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
             <ChevronRight className="h-4 w-4" />
           </button>
 
-          <div className="ml-2 font-mono text-xs text-slate-200">
+          <div className="ml-1 font-mono text-xs text-slate-200 lg:ml-2">
             <span className="font-bold text-amber-300">{currentTime.toFixed(1)}s</span>
             <span className="text-slate-500"> / {duration.toFixed(1)}s</span>
           </div>
@@ -143,7 +156,8 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
               className="flex items-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1 text-xs font-medium text-emerald-300 transition hover:bg-emerald-500/25"
             >
               <Plus className="h-3.5 w-3.5" />
-              現在時刻にステップ追加
+              <span className="sm:hidden">ステップ追加</span>
+              <span className="hidden sm:inline">現在時刻にステップ追加</span>
             </button>
             <button
               onClick={onDuplicateActiveStep}
@@ -167,7 +181,19 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
 
         {/* Right: Speed & Loop */}
         <div className="flex items-center gap-1.5">
-          <div className="flex items-center rounded-md border border-slate-800 bg-slate-950 p-0.5">
+          {/* Compact mobile speed cycle button (< sm) */}
+          <button
+            type="button"
+            onClick={cycleRate}
+            title="再生速度を切替"
+            aria-label={`再生速度 ${playbackRate}倍（タップで切替）`}
+            className="flex min-w-[2.75rem] items-center justify-center rounded-md border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-[11px] font-bold text-amber-300 transition hover:bg-slate-800 sm:hidden"
+          >
+            {playbackRate}x
+          </button>
+
+          {/* Desktop/Tablet full speed bar (sm+) */}
+          <div className="hidden items-center rounded-md border border-slate-800 bg-slate-950 p-0.5 sm:flex">
             {RATES.map((rate) => (
               <button
                 key={rate}
@@ -285,8 +311,12 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                     ? `${step.time.toFixed(1)}s: ${step.title}${cutLabel}（ドラッグで時刻移動）`
                     : `${step.time.toFixed(1)}s: ${step.title}${cutLabel}`
                 }
-                className={`pointer-events-auto absolute top-0 -translate-x-1/2 rounded px-1.5 py-0.5 text-[10px] font-bold transition ${
-                  canDrag ? (isDragging ? 'cursor-grabbing' : 'cursor-grab') : 'cursor-pointer'
+                className={`pointer-events-auto absolute top-0 -translate-x-1/2 rounded px-2 py-0.5 text-[10px] font-bold transition lg:px-1.5 ${
+                  canDrag
+                    ? isDragging
+                      ? 'touch-none cursor-grabbing'
+                      : 'touch-none cursor-grab'
+                    : 'cursor-pointer'
                 } ${
                   isDragging
                     ? 'z-30 scale-110 bg-amber-300 text-slate-950 ring-2 ring-sky-400 shadow-lg'
@@ -318,7 +348,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
           step={0.05}
           value={Math.min(duration, currentTime)}
           onChange={(e) => onSeek(parseFloat(e.target.value))}
-          className="h-2 w-full cursor-pointer appearance-none rounded-lg bg-slate-800 accent-amber-400"
+          className="h-2.5 w-full cursor-pointer appearance-none rounded-lg bg-slate-800 accent-amber-400 lg:h-2"
         />
 
         {/* Mini timeline bands (Cast + Mechanics) */}
