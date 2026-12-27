@@ -78,12 +78,17 @@ npm run dev
 │   │   ├── CastBarOverlay.tsx   # ボス詠唱バーオーバーレイ
 │   │   ├── ViewSidebar.tsx      # 再生モード右サイドバー（解説・ロール別メモ・チャプター）
 │   │   ├── EditSidebar.tsx      # 編集モード右サイドバー（ステップ/ギミック/場設定/注釈/JSON）
-│   │   └── VideoExportModal.tsx # 動画書き出し設定・進捗モーダル
+│   │   ├── VideoExportModal.tsx # 動画書き出し設定・進捗モーダル
+│   │   └── AiGenerateModal.tsx  # AI自動データ作成・修正およびAPI設定モーダル
 │   ├── utils/
 │   │   ├── svgGeometry.ts       # FF14 角度規約に基づく極座標・扇形/ドーナツ SVG パス計算
 │   │   ├── annotations.ts       # 図形・テキスト注釈のプリセットおよび初期値生成
 │   │   ├── remoteStrategy.ts    # URL クエリ `?data=` からの外部 JSON 取得・検証ユーティリティ
-│   │   └── videoExport.ts       # SVG ラスタライズ＋Canvas 描画＋MediaRecorder 動画出力
+│   │   ├── videoExport.ts       # SVG ラスタライズ＋Canvas 描画＋MediaRecorder 動画出力
+│   │   ├── aiSettings.ts        # AIプロバイダー設定・APIキー保存管理（sessionStorage/localStorage分離）
+│   │   ├── aiImage.ts           # マルチモーダル入力用 1024px 自動リサイズユーティリティ
+│   │   ├── aiPrompt.ts          # StrategyPlan v1.0 用システムプロンプト・修正/修復プロンプト構築
+│   │   └── aiClient.ts          # Gemini / OpenAI（互換含む）APIクライアント・自動修復ループ
 │   └── data/
 │       └── sampleStrategy.ts    # 初回表示用サンプルデータ・新規作成テンプレート
 ├── MANUAL.md                    # ユーザー向け操作マニュアル
