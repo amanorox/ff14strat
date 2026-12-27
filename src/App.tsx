@@ -20,6 +20,7 @@ import {
   RotateCcw,
   Save,
   Shield,
+  Sparkles,
   Square,
   Triangle,
   Type,
@@ -29,6 +30,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+import { AiGenerateModal } from './components/AiGenerateModal';
 import {
   ArenaCanvas,
   DEFAULT_VIEWPORT,
@@ -46,6 +48,7 @@ import { ViewSidebar } from './components/ViewSidebar';
 import { createEmptyStrategy, SAMPLE_STRATEGY } from './data/sampleStrategy';
 import { evaluateFrame, getSortedSteps } from './engine/interpolate';
 import { validateStrategyJson } from './engine/validation';
+import { AiGenerationMode } from './utils/aiClient';
 import {
   CanvasAnnotation,
   getActorColor,
@@ -118,6 +121,7 @@ export function App() {
   const [clipboardMechanics, setClipboardMechanics] = useState<MechanicEvent[]>([]);
   const [clipboardAnnotation, setClipboardAnnotation] = useState<CanvasAnnotation | null>(null);
   const [isExportingVideo, setIsExportingVideo] = useState<boolean>(false);
+  const [isAiModalOpen, setIsAiModalOpen] = useState<boolean>(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
   const [mobilePanelCollapsed, setMobilePanelCollapsed] = useState<boolean>(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -565,7 +569,7 @@ export function App() {
   // Keyboard shortcuts (Space, ArrowLeft/Right, Delete, Ctrl+Z/Y, Ctrl+C/X/V in edit mode)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (isExportingVideo) return;
+      if (isExportingVideo || isAiModalOpen) return;
       const target = e.target as HTMLElement | null;
       const tag = target?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) {
@@ -670,6 +674,7 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     isExportingVideo,
+    isAiModalOpen,
     plan.duration,
     mode,
     selection,
@@ -982,6 +987,33 @@ export function App() {
     showToast('サンプルギミックに戻しました');
   };
 
+  const handleOpenAiModal = () => {
+    setIsPlaying(false);
+    setIsAiModalOpen(true);
+  };
+
+  const handleApplyAiPlan = (generatedPlan: StrategyPlan, appliedMode: AiGenerationMode) => {
+    if (remoteState.status !== 'idle') {
+      removeDataUrlParam();
+      setRemoteState({ status: 'idle' });
+    }
+    updatePlan(generatedPlan);
+    setCurrentTime(0);
+    setIsPlaying(false);
+    setSelection(null);
+    setPlacementTool(null);
+    if (appliedMode === 'new') {
+      setFocusActorId(null);
+      setViewport(DEFAULT_VIEWPORT);
+    }
+    setIsAiModalOpen(false);
+    showToast(
+      appliedMode === 'new'
+        ? `AIで「${generatedPlan.title}」を作成して適用しました（Ctrl+Zで元に戻せます）`
+        : `AIの修正を「${generatedPlan.title}」に適用しました（Ctrl+Zで元に戻せます）`
+    );
+  };
+
   const players = plan.actors.filter((a) => a.kind === 'player');
   const isViewportModified =
     Math.abs(viewport.zoom - 1) > 0.01 ||
@@ -1087,8 +1119,16 @@ export function App() {
           )}
         </div>
 
-        {/* Desktop Right: New / JSON Import / Export / Sample Reset (unchanged at lg+) */}
+        {/* Desktop Right: AI Generate / New / JSON Import / Export / Sample Reset (unchanged at lg+) */}
         <div className="hidden shrink-0 items-center gap-1.5 lg:flex">
+          <button
+            onClick={handleOpenAiModal}
+            title="AIを使って攻略データを自動作成・修正"
+            className="flex items-center gap-1 rounded-md border border-violet-500/50 bg-violet-500/20 px-2 py-1 text-xs font-semibold text-violet-100 transition hover:bg-violet-500/30"
+          >
+            <Sparkles className="h-3.5 w-3.5 text-violet-300" />
+            AI生成
+          </button>
           <button
             onClick={handleCreateNew}
             title="すべて消去して新規作成"
@@ -1331,6 +1371,17 @@ export function App() {
 
               {/* File & Data Actions */}
               <div className="space-y-0.5 border-b border-slate-800 pb-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    handleOpenAiModal();
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left font-semibold text-violet-200 transition hover:bg-violet-500/15"
+                >
+                  <Sparkles className="h-3.5 w-3.5 text-violet-300" />
+                  AIで自動作成・修正
+                </button>
                 <button
                   type="button"
                   onClick={() => {
@@ -1797,6 +1848,15 @@ export function App() {
           />
         )}
       </div>
+
+      {/* AI Generate Modal */}
+      {isAiModalOpen && (
+        <AiGenerateModal
+          currentPlan={plan}
+          onApply={handleApplyAiPlan}
+          onClose={() => setIsAiModalOpen(false)}
+        />
+      )}
 
       {/* Video Export Modal */}
       {isExportingVideo && (
