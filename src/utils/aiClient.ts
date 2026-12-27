@@ -288,7 +288,6 @@ async function callOpenAiCompatible(
   const payload: Record<string, unknown> = {
     model,
     messages: formattedMessages,
-    temperature: 0.2,
   };
   if (useJsonFormat) {
     payload.response_format = { type: 'json_object' };
