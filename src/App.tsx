@@ -67,6 +67,7 @@ import {
   removeDataUrlParam,
 } from './utils/remoteStrategy';
 import { isVideoExportSupported } from './utils/videoExport';
+import { useWebMcp } from './hooks/useWebMcp';
 
 const STORAGE_KEY = 'ff14strategy_plan_v1';
 const MAX_HISTORY = 60;
@@ -1013,6 +1014,56 @@ export function App() {
         : `AIの修正を「${generatedPlan.title}」に適用しました（Ctrl+Zで元に戻せます）`
     );
   };
+
+  const handleApplyWebMcpPlan = useCallback(
+    (nextPlan: StrategyPlan, options?: { resetViewport?: boolean }) => {
+      if (remoteState.status !== 'idle') {
+        removeDataUrlParam();
+        setRemoteState({ status: 'idle' });
+      }
+      updatePlan(nextPlan);
+      setCurrentTime(0);
+      setIsPlaying(false);
+      setSelection(null);
+      setPlacementTool(null);
+      if (options?.resetViewport ?? true) {
+        setFocusActorId(null);
+        setViewport(DEFAULT_VIEWPORT);
+      }
+    },
+    [remoteState.status, updatePlan]
+  );
+
+  useWebMcp({
+    plan,
+    mode,
+    currentTime,
+    isPlaying,
+    playbackRate,
+    loop,
+    focusActorId,
+    showJobNames,
+    showTrajectories,
+    viewport,
+    canUndo,
+    canRedo,
+    isRemoteViewing,
+    applyFullPlan: handleApplyWebMcpPlan,
+    updatePlan,
+    setMode,
+    setCurrentTime,
+    setIsPlaying,
+    setPlaybackRate,
+    setLoop,
+    setFocusActorId,
+    setShowJobNames,
+    setShowTrajectories,
+    setSelection,
+    setViewport,
+    handleUndo,
+    handleRedo,
+    showToast,
+  });
 
   const players = plan.actors.filter((a) => a.kind === 'player');
   const isViewportModified =
