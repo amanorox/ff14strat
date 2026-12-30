@@ -1,0 +1,24 @@
+{
+  "name": "ff14strat-mcp-server",
+  "version": "1.0.0",
+  "description": "MCP server for creating, validating, simulating, and editing FF14 Strategy Movie Studio (StrategyPlan v1.0) JSON files.",
+  "type": "module",
+  "main": "dist/index.js",
+  "bin": {
+    "ff14strat-mcp": "dist/index.js"
+  },
+  "scripts": {
+    "build": "tsc",
+    "dev": "tsc --watch",
+    "start": "node dist/index.js",
+    "test": "npm run build && node --test dist/tests/*.test.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "zod": "^4.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "typescript": "^5.8.3"
+  }
+}
